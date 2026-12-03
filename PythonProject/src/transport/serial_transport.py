@@ -32,6 +32,7 @@ class SerialTransport:
         self._q: queue.Queue[bytes] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._running = False
+        self._ser: serial.Serial | None = None
         self.on_error: Callable[[str], None] | None = None
 
     def open(self, port: str, baud: int = 115200) -> None:
@@ -49,6 +50,19 @@ class SerialTransport:
         if self._thread:
             self._thread.join(timeout=1.0)
             self._thread = None
+
+    def write(self, data: bytes) -> bool:
+        """Writes raw bytes to the open port. Returns False if not connected."""
+        ser = self._ser
+        if ser is None:
+            return False
+        try:
+            ser.write(data)
+            return True
+        except serial.SerialException as exc:
+            if self.on_error:
+                self.on_error(str(exc))
+            return False
 
     def read_pending(self) -> bytes:
         """Non-blocking drain — returns all bytes buffered since last call."""
@@ -74,6 +88,7 @@ class SerialTransport:
             if self.on_error:
                 self.on_error(str(exc))
             return
+        self._ser = ser
         try:
             while self._running:
                 chunk = ser.read(64)
@@ -83,4 +98,5 @@ class SerialTransport:
             if self.on_error:
                 self.on_error(str(exc))
         finally:
+            self._ser = None
             ser.close()

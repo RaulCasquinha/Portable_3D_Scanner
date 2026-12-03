@@ -5,9 +5,10 @@ Packet wire format::
     [ 0xAA | 0xBB ] [ TYPE : 1 B ] [ LEN : 1 B ] [ PAYLOAD : LEN B ] [ CRC8 : 1 B ]
 
 Packet types:
-    POINT (0x01) - x, y, z  as little-endian float32  (12 B payload)
-    POSE  (0x02) - px py pz pitch roll yaw             (24 B payload)
-    LOG   (0x03) - UTF-8 text                          (variable)
+    POINT  (0x01) - x, y, z  as little-endian float32  (12 B payload)
+    POSE   (0x02) - px py pz pitch roll yaw             (24 B payload)
+    LOG    (0x03) - UTF-8 text                          (variable)
+    STATUS (0x04) - lidarOk, imuOk as uint8 0/1         (2 B payload)
 """
 
 from __future__ import annotations
@@ -19,9 +20,10 @@ from typing import Callable
 
 
 class PacketType(IntEnum):
-    POINT = 0x01
-    POSE  = 0x02
-    LOG   = 0x03
+    POINT  = 0x01
+    POSE   = 0x02
+    LOG    = 0x03
+    STATUS = 0x04
 
 
 @dataclass
@@ -39,6 +41,12 @@ class PosePacket:
 @dataclass
 class LogPacket:
     message: str
+
+
+@dataclass
+class StatusPacket:
+    lidar_ok: bool
+    imu_ok: bool
 
 
 class _State(IntEnum):
@@ -69,6 +77,7 @@ class AppLayer:
         self.on_point: Callable[[PointPacket], None] | None = None
         self.on_pose:  Callable[[PosePacket],  None] | None = None
         self.on_log:   Callable[[LogPacket],   None] | None = None
+        self.on_status: Callable[[StatusPacket], None] | None = None
         self.on_debug: Callable[[str], None]         | None = None
 
         self._state    = _State.SYNC1
@@ -130,6 +139,9 @@ class AppLayer:
                 self.on_pose(PosePacket(*struct.unpack_from('<ffffff', p)))
             elif self._pkt_type == PacketType.LOG and self.on_log:
                 self.on_log(LogPacket(p.decode('utf-8', errors='replace')))
+            elif self._pkt_type == PacketType.STATUS and self.on_status:
+                lidar_ok, imu_ok = struct.unpack_from('<BB', p)
+                self.on_status(StatusPacket(bool(lidar_ok), bool(imu_ok)))
             elif self._pkt_type not in PacketType.__members__.values():
                 self._dbg(f"Unknown packet type 0x{self._pkt_type:02X} (len={self._pkt_len})")
         except struct.error as exc:

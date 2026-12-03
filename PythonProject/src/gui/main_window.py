@@ -111,6 +111,8 @@ class MainWindow:
                                callback=self._on_record_toggle, enabled=False)
                 dpg.add_button(label="Save PLY", tag="_mw_btn_save",
                                callback=self._on_save, enabled=False)
+                dpg.add_button(label="Calibrate", tag="_mw_btn_calib",
+                               callback=self._on_calibrate, enabled=False)
                 dpg.add_spacer(width=4)
                 dpg.add_button(label="Reconstruction",
                                callback=lambda: dpg.configure_item("_win_recon", show=True))
@@ -255,6 +257,7 @@ class MainWindow:
         dpg.configure_item("_mw_btn_reset", enabled=True)
         dpg.configure_item("_mw_btn_rec",   enabled=True, label="Stop")
         dpg.configure_item("_mw_btn_save",  enabled=True)
+        dpg.configure_item("_mw_btn_calib", enabled=True)
         dpg.configure_item("_mw_btn_sim",   enabled=False)
         dpg.configure_item("_mw_dot", color=(60, 200, 60, 255))
         dpg.set_value("_mw_dot", "[o]")
@@ -268,6 +271,7 @@ class MainWindow:
         dpg.configure_item("_mw_btn_reset", enabled=False)
         dpg.configure_item("_mw_btn_rec",   enabled=False, label="Stop")
         dpg.configure_item("_mw_btn_save",  enabled=False)
+        dpg.configure_item("_mw_btn_calib", enabled=False)
         dpg.configure_item("_mw_btn_sim",   enabled=True)
         dpg.configure_item("_mw_dot", color=(80, 80, 80, 255))
         dpg.set_value("_mw_dot", "[x]")
@@ -315,6 +319,9 @@ class MainWindow:
         else:
             s.start_recording()
             dpg.configure_item("_mw_btn_rec", label="Stop")
+
+    def _on_calibrate(self) -> None:
+        self._session.request_calibration()
 
     def _on_save(self) -> None:
         dpg.show_item("_mw_save_dlg")

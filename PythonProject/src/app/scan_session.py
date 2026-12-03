@@ -10,7 +10,7 @@ import numpy as np
 
 from src.data.device_pose import DevicePose
 from src.data.point_cloud import PointCloud
-from src.protocol.app_layer import AppLayer, LogPacket, PointPacket, PosePacket
+from src.protocol.app_layer import AppLayer, LogPacket, PointPacket, PosePacket, StatusPacket
 from src.transport.serial_transport import SerialTransport
 
 
@@ -42,6 +42,7 @@ class ScanSession:
         self._protocol.on_point  = self._on_point
         self._protocol.on_pose   = self._on_pose
         self._protocol.on_log    = self._on_log
+        self._protocol.on_status = self._on_status_packet
         self._protocol.on_debug  = self._on_proto_debug
         self._transport.on_error = self._on_error
 
@@ -62,7 +63,21 @@ class ScanSession:
         self._transport.close()
         self._emit_status("Disconnected")
 
+    def request_calibration(self) -> bool:
+        """Triggers the on-device guided accel+gyro calibration (RGB LED UX).
+
+        Pauses normal scanning on the device until the guided procedure
+        completes or times out; progress/results arrive as LOG packets.
+        """
+        ok = self._transport.write(b"C")
+        if ok:
+            self._emit_log("[INFO] Calibration requested - follow the device's RGB LED")
+        else:
+            self._emit_log("[ERROR] Cannot request calibration - not connected")
+        return ok
+
     def reset_reference(self) -> None:
+        self._transport.write(b"R")
         self._cloud.clear()
         self._pose.update(0, 0, 0, 0, 0, 0)
         empty3 = np.empty((0, 3), dtype=np.float32)
@@ -157,7 +172,6 @@ class ScanSession:
 
     def _on_log(self, pkt: LogPacket) -> None:
         msg = pkt.message.strip()
-        self._parse_sensor_status(msg)
         for prefix in ("[INFO]", "[WARN]", "[ERROR]"):
             if msg.startswith(prefix):
                 body = msg[len(prefix):].strip()
@@ -165,21 +179,10 @@ class ScanSession:
                 return
         self._emit_log(f"[DEVICE] {msg}")
 
-    def _parse_sensor_status(self, msg: str) -> None:
-        if not self.on_sensor_status:
-            return
-        low = msg.lower()
-        if "lidar ok" in low:
-            self._lidar_ok = True
-            self.on_sensor_status(self._lidar_ok, self._imu_ok)
-        elif "lidar not found" in low:
-            self._lidar_ok = False
-            self.on_sensor_status(self._lidar_ok, self._imu_ok)
-        elif "imu ok" in low:
-            self._imu_ok = True
-            self.on_sensor_status(self._lidar_ok, self._imu_ok)
-        elif "imu not found" in low:
-            self._imu_ok = False
+    def _on_status_packet(self, pkt: StatusPacket) -> None:
+        self._lidar_ok = pkt.lidar_ok
+        self._imu_ok   = pkt.imu_ok
+        if self.on_sensor_status:
             self.on_sensor_status(self._lidar_ok, self._imu_ok)
 
     def _on_error(self, msg: str) -> None:
