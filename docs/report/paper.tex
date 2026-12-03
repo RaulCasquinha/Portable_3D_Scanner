@@ -10,7 +10,7 @@
 
 \addbibresource{bibliography/references.bib}   % with the extension
 
-\title{Portable 3D Scanner for Digital Reconstruction}
+\title{Low Cost Portable 3D Scanner for Digital Reconstruction}
 \author{Raul Casquinha}
 \date{\today}
 
@@ -25,24 +25,60 @@
 
 \section{Abstract}
 
-\tableofcontents
+Digitising the shape of a physical object into a 3D model usually means choosing
+between two extremes: handheld LiDAR scanners that are precise but expensive,
+and structured-light or multi-camera rigs that are accurate but fixed in place
+and impractical outside a controlled setting. Between these, there is room for
+a device that gives up some precision in exchange for being cheap and genuinely
+portable. This work explores that middle ground by pairing a single-point
+distance sensor with a motion sensor on a small, low-cost microcontroller, using
+the motion sensor to track how the device is being moved and oriented so that
+each distance reading can be placed at the correct position in space.
+Estimating position from a motion sensor's own readings is a well-known hard
+problem, as small errors accumulate over time into drift, and compensating for
+it is treated here as a matter of application rather than better hardware,
+the calibration and correction methods developed are built to work with the
+sensor on hand, and would carry over to a different, perhaps cheaper or more
+capable, sensor with the same calibration techniques applied. The project is
+developed entirely in the open and relies exclusively on open-source tools
+throughout its firmware, host software, and documentation, so that it can be
+inspected and reproduced. Openness of the source alone does not 
+guarantee easy reproducibility so per-unit sensor
+calibration is implemented to enable flexibility. The design is further
+built around 3D-printed parts, keeping the whole enclosure and supports as low-cost and
+reproducible as the electronics inside it. This paper presents a working
+prototype, the measurements taken to characterise its accuracy, and the
+solutions adopted at each stage to push the balance between cost and precision
+as far as it will go, in pursuit of a device that fits its purpose as best as
+possible. The paper is organised following the usual hierarchy for this kind
+of applied work: State of the Art situates the device among existing
+approaches to 3D digitisation; Methodology describes the hardware, software
+architecture and calibration pipeline; Results reports the accuracy
+measurements taken; Discussion interprets those results, including the
+reproducibility limitations; and Conclusion closes with a summary
+of what was achieved and next possible steps to further improve the device.
 
 \section{Introduction}
 "What?"
-This paper presents a portable handheld 3D scanner designed for digital reconstruction applications. 
+This paper presents a portable handheld 3D scanner designed for digital reconstruction applications.
 "So What?"
 The scanner is made out of off-the-shelf components, including a depth sensor, an \gls{imu}, and a microcontroller.
 A portable 3D scanner is useful for various applications, such as cultural heritage preservation, industrial inspection, and virtual reality content creation. %REFFFF
 
 \section{State of the Art}
+\label{sec:sota}
 
 \section{Methodology}
+\label{sec:methodology}
 
 \section{Results}
+\label{sec:results}
 
 \section{Discussion}
+\label{sec:discussion}
 
 \section{Conclusion}
+\label{sec:conclusion}
 
 \section{Brainstorming}
 

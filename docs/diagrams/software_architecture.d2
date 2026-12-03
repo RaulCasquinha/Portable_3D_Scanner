@@ -53,6 +53,15 @@ Firmware: {
         border-radius: 6
       }
     }
+    RGBLed: {
+      label: "HAL_RGBLed\nonboard WS2812 (GPIO48)"
+      style: {
+        fill: "#1a3560"
+        stroke: "#4a80c8"
+        font-color: "#d8e8ff"
+        border-radius: 6
+      }
+    }
   }
 
   Util: {
@@ -72,6 +81,25 @@ Firmware: {
         border-radius: 6
       }
     }
+    AccelCalib: {
+      label: "AccelCalib_Apply()\nruntime bias + K (NVS-persisted, compile-time default)"
+      style: {
+        fill: "#1a3560"
+        stroke: "#4a80c8"
+        font-color: "#d8e8ff"
+        border-radius: 6
+      }
+    }
+    CalibSession: {
+      label: "CalibSession\nguided capture · ellipsoid+alignment fit\n· gyro bias · RGB LED UX"
+      style: {
+        fill: "#1a3560"
+        stroke: "#4a80c8"
+        font-color: "#d8e8ff"
+        border-radius: 6
+      }
+    }
+    CalibSession -> AccelCalib: "SetCoefficients() + save to NVS"
   }
 
   Data: {
@@ -105,6 +133,10 @@ Firmware: {
 
   App -> HAL.LiDAR: "readDistance()"
   App -> HAL.IMU: "orientation\nposition"
+  App -> Util.CalibSession: "'C' over serial"
+  Util.CalibSession -> HAL.RGBLed: "yellow/red/green/blink"
+  Util.CalibSession -> HAL.IMU: "setGyroBias()"
+  HAL.IMU -> Util.AccelCalib: "raw accel (g)"
   HAL.LiDAR -> Util.PointGeometry: "mm"
   HAL.IMU -> Util.PointGeometry: "pose"
   Util.PointGeometry -> Data.AppLayer: "Point3D"
