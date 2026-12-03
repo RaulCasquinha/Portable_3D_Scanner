@@ -57,3 +57,8 @@ void Data_AppLayer::sendLog(const char* msg) {
     uint8_t len = (uint8_t)strlen(msg);
     _sendPacket(PACKET_LOG, reinterpret_cast<const uint8_t*>(msg), len);
 }
+
+void Data_AppLayer::sendStatus(bool lidarOk, bool imuOk) {
+    uint8_t payload[2] = { (uint8_t)(lidarOk ? 1 : 0), (uint8_t)(imuOk ? 1 : 0) };
+    _sendPacket(PACKET_STATUS, payload, sizeof(payload));
+}

@@ -14,6 +14,7 @@
  * | POINT      | 0x01 | x(4) y(4) z(4) ox(4) oy(4) oz(4) — point + sensor origin, mm (24 B) |
  * | POSE       | 0x02 | px(4) py(4) pz(4) pitch(4) roll(4) yaw(4)   |
  * | LOG        | 0x03 | UTF-8 text (variable, max 251 B)             |
+ * | STATUS     | 0x04 | lidarOk(1) imuOk(1) — 0 or 1 (2 B)           |
  *
  * All multi-byte fields are IEEE 754 little-endian floats.
  */
@@ -25,9 +26,10 @@
 
 /** @brief Identifies the content of a packet's payload. */
 enum PacketType : uint8_t {
-    PACKET_POINT = 0x01, ///< Scanned surface point (x, y, z).
-    PACKET_POSE  = 0x02, ///< Device position and orientation.
-    PACKET_LOG   = 0x03  ///< Human-readable log/status message.
+    PACKET_POINT  = 0x01, ///< Scanned surface point (x, y, z).
+    PACKET_POSE   = 0x02, ///< Device position and orientation.
+    PACKET_LOG    = 0x03, ///< Human-readable log/status message.
+    PACKET_STATUS = 0x04  ///< Sensor availability flags.
 };
 
 /**
@@ -64,6 +66,13 @@ public:
      * @param msg Null-terminated UTF-8 string (max 251 characters).
      */
     void sendLog(const char* msg);
+
+    /**
+     * @brief Transmits sensor availability flags (PACKET_STATUS).
+     * @param lidarOk @c true if the LiDAR initialised successfully.
+     * @param imuOk   @c true if the IMU initialised successfully.
+     */
+    void sendStatus(bool lidarOk, bool imuOk);
 
 private:
     Data_TransportLayer& _transport;

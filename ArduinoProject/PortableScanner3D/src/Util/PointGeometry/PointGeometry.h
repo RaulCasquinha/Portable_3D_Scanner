@@ -15,8 +15,8 @@
  * @brief Scanner orientation angles in radians, accumulated by the IMU.
  */
 struct Orientation {
-    float pitch; ///< Rotation around X — nose up (positive) / down (negative).
-    float roll;  ///< Rotation around Y — tilt left/right.
+    float pitch; ///< Rotation around Y — nose up (positive) / down (negative).
+    float roll;  ///< Rotation around X — the LiDAR's pointing axis; tilt left/right.
     float yaw;   ///< Rotation around Z — heading.
 };
 
@@ -61,3 +61,31 @@ struct Point3D {
  * @return            Scanned surface point in the reference frame (mm).
  */
 Point3D toWorldPoint(float distanceMm, const Position& devicePos, const Orientation& orient);
+
+/**
+ * @brief Fixed body-frame offset from the IMU to the LiDAR's optical
+ *        centre, measured from CAD (mm): X = forward/LiDAR-pointing axis
+ *        (front-to-back), Y = lateral axis (left-to-right), Z = vertical
+ *        axis (down-to-up). This is LIDAR position minus IMU position.
+ *
+ * The IMU and LiDAR are not co-located, so rotating the device swings one
+ * around the other by this lever arm - see @c lidarWorldOrigin().
+ */
+extern const Position LIDAR_OFFSET_MM;
+
+/**
+ * @brief Computes the LiDAR's actual world-space position from the
+ *        IMU-tracked position and current orientation.
+ *
+ * Rotates the fixed @c LIDAR_OFFSET_MM lever arm into world frame (using
+ * the same R = Rz(yaw)*Ry(pitch)*Rx(roll) convention as the rest of the
+ * firmware) and adds it to the IMU's tracked position. Exact - no
+ * differentiation or noise amplification involved, since this only
+ * repositions a fixed offset, not a velocity/acceleration correction.
+ *
+ * @param imuPos  Position as tracked by @c HAL_IMU (the IMU's own point).
+ * @param orient  Current orientation (shared by both sensors, since they
+ *                 are rigidly attached to the same enclosure).
+ * @return        The LiDAR's position in the same reference frame.
+ */
+Position lidarWorldOrigin(const Position& imuPos, const Orientation& orient);
