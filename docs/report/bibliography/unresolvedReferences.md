@@ -3,7 +3,6 @@ https://www.sciencedirect.com/science/article/pii/S1051200421002323#se0210
 ## Portable LiDAR Scanners
 https://doi.org/10.1145/3665318.3677168
 
-
 ## 3D model references
 https://grabcad.com/library/perfboard-1
 https://grabcad.com/library/vl53l0x-4
