@@ -1,0 +1,153 @@
+\chapter{Position Estimation and Drift Mitigation}
+\label{chap:position-estimation}
+
+\section{Double Integration}
+
+Position, unlike orientation, has no sensor that measures it directly on
+this hardware. The only available signal is specific force (what the
+accelerometer measures), which must be integrated twice --- once to
+velocity, once more to position --- after first subtracting gravity and
+rotating into a consistent world frame using the orientation estimate from
+Chapter~\ref{chap:orientation-estimation}:
+
+\[
+    a_{\text{world}} = R \, a_{\text{body}} - g, \qquad
+    v \mathrel{+}= a_{\text{world}} \Delta t, \qquad
+    p \mathrel{+}= v \Delta t.
+\]
+
+\section{Why Position Drifts Faster Than Orientation}
+
+Every one of the small, unavoidable error sources discussed so far ---
+residual accelerometer bias, calibration imperfection, orientation error
+that leaves a sliver of gravity uncancelled --- behaves, for position
+estimation, like a small constant error in $a_{\text{world}}$. Integrated
+once, a constant acceleration error $\varepsilon$ produces a velocity error
+that grows linearly, $\varepsilon t$; integrated a second time, it produces
+a position error that grows \emph{quadratically}, $\tfrac{1}{2}\varepsilon
+t^2$. A residual error that would be utterly negligible for orientation
+(which only integrates it once) becomes the dominant source of error for
+position within seconds. This is a property of double integration itself,
+not a flaw specific to this implementation --- no amount of additional
+filtering of $a_{\text{world}}$ changes the fact that any non-zero constant
+component of it is integrated twice.
+
+\subsection{Case Study: An Inflated First Time Step}
+\label{sec:dt-staleness}
+
+A concrete illustration of how severely this punishes even a single bad
+input: this project's firmware computes $\Delta t$ from the time elapsed
+since the previous call to \code{read()}. Early in development, the
+internal timestamp used for this calculation (\code{\_lastUs}) was reset
+once, at the end of \code{begin()}, but \code{setup()} went on to perform
+several more seconds of other work afterward (waiting for a USB host
+connection, initialising the LiDAR, sending boot-status log messages)
+before the main loop ever called \code{read()} for the first time. The
+result was that the very first computed $\Delta t$ was several seconds
+long rather than a few milliseconds. Multiplying even a small, otherwise
+harmless acceleration residual by a multi-second $\Delta t$ injected a
+large, one-time velocity error on that single call --- and because nothing
+in the original code ever revisited or bounded velocity afterward, that
+one bad sample's error persisted and compounded for the rest of the
+session. The fix was architectural, not numerical: reset the timing
+baseline at the \emph{same} point that orientation, position, and velocity
+are reset (\code{setReference()}), rather than at an earlier point in
+\code{begin()} that does not account for how much further setup work
+follows before the first real sample is taken.
+
+\section{Zero-Velocity Update (ZUPT)}
+\label{sec:zupt}
+
+Given that double integration drifts without bound regardless of how well
+calibrated the sensors are, the standard technique used in professional
+IMU-only inertial navigation (most notably in foot-mounted pedestrian
+dead-reckoning systems, where a foot is naturally stationary for a brief
+moment during every step) is not to try to eliminate the drift
+mathematically, but to periodically \emph{reset} it using a fact about the
+real world that the sensor itself can detect: whenever the device is
+genuinely at rest, its true velocity is exactly zero, regardless of
+whatever the integrated estimate currently says.
+
+This project's firmware checks, every sample, whether both the net
+(gravity-removed) acceleration magnitude and the gyroscope's angular rate
+magnitude stay below fixed thresholds for several consecutive samples:
+
+\[
+    \text{quiet} = \left(\lVert a_{\text{world}} \rVert < 300\,\text{mm/s}^2\right)
+                   \;\wedge\;
+                   \left(\lVert \omega_{\text{body}} \rVert < 3\,\text{\textdegree/s}\right).
+\]
+
+Once this condition has held for \code{STILL\_DEBOUNCE} (5) consecutive
+samples, the firmware clamps velocity directly to zero instead of
+continuing to integrate:
+
+\[
+    (v_x, v_y, v_z) \leftarrow (0, 0, 0).
+\]
+
+This bounds accumulated position error to whatever can build up
+\emph{during} a single continuous motion between two rest periods --- it
+does not eliminate drift during that motion, but it prevents drift from
+one motion from carrying over and compounding into the next, which is
+precisely the failure mode that made the unmitigated double integration
+unusable.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[height=0.7\textheight,keepaspectratio]{diagrams/out/zupt_flow.png}
+    \caption{Per-sample decision flow: stillness detection gates whether
+             velocity is clamped (ZUPT) or integrated (with leak).}
+    \label{fig:zupt-flow}
+\end{figure}
+
+\section{Stillness Detection Thresholds}
+
+The two thresholds above are deliberately conservative (easy to satisfy
+only when truly still) and gated on \emph{both} signals jointly rather than
+either alone, for a specific reason: accelerometer magnitude alone cannot
+distinguish ``perfectly still'' from ``rotating in place with no
+translation'' (a pure rotation can, depending on geometry, produce little
+linear acceleration at the sensor), and gyroscope magnitude alone cannot
+distinguish ``stationary'' from ``moving at constant velocity'' (both
+produce zero measured acceleration). Requiring both conditions
+simultaneously, debounced over several consecutive samples rather than a
+single instantaneous reading, substantially reduces false triggers from
+sensor noise alone momentarily crossing one threshold.
+
+\section{Velocity Leak Damping}
+
+While the device is in motion (the ZUPT condition is not satisfied), this
+project applies a small additional damping to velocity before integrating
+the newest acceleration sample:
+
+\[
+    v \leftarrow v \cdot \lambda + a_{\text{world}} \, \Delta t, \qquad \lambda = 0.98.
+\]
+
+This is a pragmatic technique used alongside ZUPT in low-cost inertial
+navigation: it trades a small amount of accuracy during genuinely fast or
+sustained motion (the estimate will under-report velocity that has been
+sustained for a long time, since each sample's contribution decays
+slightly) for a hard bound on how large an error can grow even if the ZUPT
+condition is never satisfied for an extended period --- for example, if the
+device is moved continuously and slowly enough that it never registers as
+``quiet,'' but also never moves fast enough to be registering large,
+easily-noticed errors either.
+
+\section{Fundamental Limits of IMU-Only Position Tracking}
+
+It is important to be explicit about what ZUPT does and does not fix.
+It bounds drift \emph{between} rest periods; it has no effect on drift
+accrued \emph{during} a single, continuous motion, because the ZUPT
+condition is by definition not satisfied while moving. For a handheld
+scanner, this means position is trustworthy for short, deliberate
+movements between frequent explicit resets (Section~\ref{sec:reference-reset}),
+but should not be relied upon as an accurate, continuously-integrated
+global position over an extended, uninterrupted scanning session. This is
+not a limitation specific to this project's implementation --- it is a
+structural property of estimating position from acceleration alone, with
+no independent, drift-free reference (a camera, a second ranging sensor,
+external anchors) to periodically correct against.
+Chapter~\ref{chap:limitations} discusses what such a reference would look
+like and what it would take to add one to this platform.

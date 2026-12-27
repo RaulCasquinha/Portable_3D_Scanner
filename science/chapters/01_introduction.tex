@@ -1,0 +1,81 @@
+\chapter{Introduction}
+
+\section{Motivation}
+
+Handheld 3D scanning combines two measurements that, on their own, are almost
+useless: a single distance reading from a point in space, and an estimate of
+which way that point is facing. Neither number means anything without the
+other. A time-of-flight sensor can tell you ``the nearest surface is
+184\,mm away,'' but unless you also know where the sensor is and which
+direction it is pointing, that distance cannot be placed anywhere in a
+three-dimensional scene. Conversely, an inertial measurement unit (IMU) can
+estimate orientation and, with much more difficulty, position, but it has no
+notion of distance to a surface at all. The entire value of a scanner like
+the one described in this report comes from fusing these two incomplete
+pictures into one point cloud.
+
+This report documents the techniques used to make that fusion trustworthy on
+real, cheap, consumer-grade hardware --- an ESP32-S3 microcontroller, a
+VL53L0X single-point time-of-flight sensor, and an LSM6DS3 six-axis IMU. None
+of these parts are laboratory-grade instruments. The accelerometer has a bias
+that varies from unit to unit and with temperature; the gyroscope has its own
+zero-rate offset; the IMU chip is soldered onto a carrier board at whatever
+angle the board happens to sit at relative to the scanner's enclosure, with
+no guarantee that any of its three sensing axes point where the enclosure's
+geometry would suggest. Every one of these imperfections, left uncorrected,
+shows up directly in the final point cloud as either geometric distortion or,
+in the worst case, a position estimate that runs away to absurd values within
+seconds of power-on.
+
+The bulk of this report is therefore not about scanning per se, but about the
+substantial amount of engineering required just to turn three raw,
+uncalibrated, misaligned sensor streams into a single, internally consistent
+estimate of where the device is and which way it is pointing. That
+engineering falls into a small number of well-established techniques ---
+ellipsoid-fit calibration, gradient-descent orientation filtering, and
+zero-velocity updates, among others --- which this report explains from
+first principles, with the specific numerical and architectural choices made
+for this project's hardware and constraints.
+
+\section{System at a Glance}
+
+The scanner is a handheld enclosure containing:
+
+\begin{itemize}
+    \item an ESP32-S3 microcontroller, which runs the entire sensor-fusion
+          pipeline and streams results to a host computer over USB-CDC
+          serial;
+    \item a VL53L0X time-of-flight distance sensor (``LiDAR'' throughout
+          this report, in the loose, single-point sense used in the
+          project, not a scanning multi-beam LiDAR);
+    \item an LSM6DS3 six-axis IMU (three-axis accelerometer plus
+          three-axis gyroscope), communicating over the same I\textsuperscript{2}C
+          bus as the distance sensor;
+    \item an onboard addressable RGB LED, repurposed in this project as a
+          user interface for a procedure that otherwise has no display and
+          no buttons.
+\end{itemize}
+
+A Python/DearPyGui application running on a host PC receives a stream of
+typed binary packets over serial, reconstructs a 3D point cloud in real
+time, and offers mesh reconstruction, visualisation, and a software-driven
+simulator backend for testing without hardware.
+
+\section{Scope of This Report}
+
+This report focuses specifically on the sensor-fusion and calibration layer
+of the firmware: how the raw accelerometer and gyroscope readings are
+calibrated, how they are fused into an orientation estimate, how that
+orientation estimate is combined with accelerometer data to produce a
+position estimate, and the communication protocol that carries the results
+to the host. It also documents, deliberately and honestly, where these
+techniques stop working and why --- this project's hardware budget does not
+include a camera or a multi-beam depth sensor, and the report explains what
+that constraint costs in practice, and what it would take to lift it.
+
+Hardware bring-up issues that are specific to this project's physical build
+(a loose wire, a wrong library call) are included not as a curiosity, but
+because diagnosing them required the same systematic, evidence-first
+methodology as the calibration work that follows, and because they
+illustrate a point worth stating plainly: most of what looks like a
+sensor-fusion bug in a project like this is not a sensor-fusion bug at all.

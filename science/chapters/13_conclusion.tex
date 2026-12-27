@@ -1,0 +1,47 @@
+\chapter{Conclusion}
+
+Turning three cheap, uncalibrated, arbitrarily-mounted sensors into one
+trustworthy estimate of where a handheld scanner is and which way it is
+pointing required, in the end, a fairly small set of well-established
+techniques, applied carefully and in the right order:
+
+\begin{itemize}
+    \item An \textbf{ellipsoid fit} (Chapter~\ref{chap:ellipsoid-fit})
+          recovers accelerometer bias and scale from nothing more than
+          several stationary readings at varied orientations, by
+          exploiting the fact that gravity has constant magnitude
+          regardless of orientation.
+    \item A \textbf{misalignment fit} (Chapter~\ref{chap:misalignment-fit})
+          recovers the physical mounting rotation from two carefully
+          chosen reference poses, the second one framed specifically
+          around the application's own geometry (the LiDAR's pointing
+          direction) rather than an abstract sensor axis.
+    \item Sharing that \emph{same} rotation between the accelerometer and
+          gyroscope (Chapter~\ref{chap:sensor-frame-alignment}), instead of
+          deriving the gyroscope's axis mapping independently, turned out
+          to be the difference between a filter that fuses its two inputs
+          correctly and one that fights itself.
+    \item A \textbf{Madgwick filter} (Chapter~\ref{chap:orientation-estimation})
+          replaces raw gyroscope integration with a quaternion-based
+          estimate that self-corrects against gravity, eliminating gimbal
+          lock and bounding pitch/roll drift.
+    \item A \textbf{zero-velocity update} (Chapter~\ref{chap:position-estimation})
+          bounds the otherwise-unbounded drift of double-integrated
+          position, at the honestly-stated cost of doing nothing for
+          drift accrued during sustained motion.
+    \item A \textbf{guided, LED-driven calibration procedure}
+          (Chapter~\ref{chap:guided-calibration}) makes all of the above
+          usable by an operator with no display and no prior knowledge of
+          the underlying mathematics, and persists its result so the
+          procedure need only be run once.
+\end{itemize}
+
+None of these techniques is individually novel; each is a well-known,
+published method applied to hardware this project could actually afford.
+What this report has tried to document carefully is not just \emph{that}
+these techniques were used, but \emph{why} each one was necessary, what
+specifically broke when a simpler or more ad-hoc alternative was tried
+first, and where the resulting system's capabilities genuinely end ---
+most importantly, that accurate, drift-free position tracking from an IMU
+alone is not an engineering oversight to be patched away, but a hardware
+capability this device does not yet have.

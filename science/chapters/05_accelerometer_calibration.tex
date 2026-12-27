@@ -1,0 +1,214 @@
+\chapter{Accelerometer Calibration: The Ellipsoid Fit}
+\label{chap:ellipsoid-fit}
+
+\section{The Calibration Model}
+
+An ideal, perfectly calibrated accelerometer at rest reports a vector of
+magnitude exactly $1\,g$, pointing directly away from the centre of the
+Earth, regardless of how the sensor is oriented. A real, uncalibrated
+accelerometer instead reports
+
+\[
+    v_{\text{raw}} = K^{-1} v_{\text{true}} + b
+\]
+
+for some unknown bias vector $b$ (a constant offset added to every axis,
+non-zero even when the true acceleration is zero) and some unknown
+invertible matrix $K^{-1}$ encoding per-axis scale error together with the
+mounting rotation discussed in Chapter~\ref{chap:sensor-frame-alignment}.
+Calibration means estimating $b$ and $K$ well enough to invert this
+relationship:
+
+\[
+    v_{\text{corrected}} = K \left( v_{\text{raw}} - b \right) \approx v_{\text{true}}.
+\]
+
+This is exactly the model implemented by \code{AccelCalib\_Apply()} in
+\code{Util/AccelCalib/accel\_calib.c}.
+
+\section{Why a Stationary Accelerometer Traces an Ellipsoid}
+
+The calibration procedure never measures $v_{\text{true}}$ directly --- it
+only has access to $v_{\text{raw}}$ at whatever orientations the operator
+happens to hold the device in. However, one fact about $v_{\text{true}}$ is
+always available for free: when the sensor is stationary, $v_{\text{true}}$
+is gravity, so $\lVert v_{\text{true}} \rVert = 1\,g$ for \emph{every}
+stationary sample, regardless of orientation.
+
+Substituting the calibration model into this constraint,
+
+\[
+    \left\lVert K^{-1}\left(v_{\text{raw}} - b\right) \right\rVert^2 \cdot (\text{sign conventions aside}) = 1\,g^2
+\]
+
+is a quadratic constraint on $v_{\text{raw}}$ --- the equation of a general
+ellipsoid in the three raw-axis coordinates, centred at $b$ and shaped by
+$K$. Collecting many samples of $v_{\text{raw}}$ at different, sufficiently
+varied orientations, all lying at unit true magnitude, therefore traces out
+points on the surface of this ellipsoid. Fitting an ellipsoid to those
+points recovers both $b$ (the ellipsoid's centre) and the shape parameters
+that determine $K$.
+
+\section{Formulating the Quadric Fit}
+
+The most general quadric surface in three variables is
+
+\[
+    q_0 x^2 + q_1 y^2 + q_2 z^2
+    + 2 q_3 xy + 2 q_4 xz + 2 q_5 yz
+    + d_0 x + d_1 y + d_2 z + k = 0,
+\]
+
+ten unknown coefficients in total ($q_0 \ldots q_5$, $d_0 \ldots d_2$, $k$)
+up to an overall non-zero scale, so effectively nine degrees of freedom.
+Each captured sample $(x, y, z)$ contributes one linear equation in these
+ten unknowns, via the row vector
+
+\[
+    \mathrm{row} = \begin{bmatrix} x^2 & y^2 & z^2 & 2xy & 2xz & 2yz & x & y & z & 1 \end{bmatrix}.
+\]
+
+Stacking $n$ such rows into a design matrix $D \in \mathbb{R}^{n \times 10}$,
+the fit reduces to finding the non-trivial solution $\theta \in
+\mathbb{R}^{10}$ of $D\theta \approx 0$ --- i.e.\ the null space (or, for
+noisy real data, the \emph{best-fit} approximate null space) of $D$.
+
+\subsection{The Simplified On-Device Model}
+
+The remote-app host tool (Section~\ref{sec:standalone-tool}) fits the full
+ten-term quadric above, which recovers bias, per-axis scale, \emph{and} a
+non-orthogonality (shear) correction between axis pairs. This project's
+on-device fit (\code{Util/AccelCalib/ellipsoid\_fit.c}) deliberately omits
+the three cross terms ($q_3, q_4, q_5$), fitting only
+
+\[
+    q_0 x^2 + q_1 y^2 + q_2 z^2 + d_0 x + d_1 y + d_2 z + k = 0,
+\]
+
+a seven-column design matrix instead of ten. The reason is conceptual, not
+numerical: non-orthogonality corrects a shear between the sensor's own
+physical axes (they are not perfectly perpendicular to each other on
+silicon), while the mounting misalignment this project cares about
+(Chapter~\ref{chap:misalignment-fit}) is a pure \emph{rotation} of the whole
+sensor relative to the enclosure. Conflating the two is unnecessary here ---
+the misalignment fit handles the rotation explicitly and separately, so the
+ellipsoid fit only needs to recover bias and scale. This has a second,
+practical benefit: fewer unknowns means fewer independent orientations are
+required for a well-determined fit (Section~\ref{sec:min-positions}).
+
+\section{Solving by Smallest Eigenvector}
+
+Minimising $\lVert D\theta \rVert^2$ subject to $\lVert \theta \rVert = 1$
+(to rule out the trivial all-zero solution) is a classic constrained
+least-squares problem, solved by the eigenvector of the smallest eigenvalue
+of the normal matrix $A = D^{\mathsf T} D$ (equivalently, the right
+singular vector of $D$ corresponding to its smallest singular value, since
+the singular vectors of $D$ are exactly the eigenvectors of $D^{\mathsf T}
+D$, with squared singular values as eigenvalues).
+
+On a microcontroller with no linear-algebra library and no floating-point
+SVD routine available, this project computes that smallest eigenvector
+directly via the \textbf{cyclic Jacobi eigenvalue algorithm}
+(\code{Util/AccelCalib/linalg.c}): a classical, numerically robust method
+for small symmetric matrices that repeatedly applies plane (Givens)
+rotations to zero out off-diagonal pairs, converging to a full
+eigendecomposition in a bounded number of sweeps. For a $7 \times 7$ (or,
+for the full model, $10 \times 10$) symmetric matrix, this converges in a
+few dozen iterations and requires no dynamic memory allocation --- a good
+fit for embedded use, at the cost of being noticeably less efficient
+asymptotically than a dedicated SVD routine, which is irrelevant here since
+the fit runs once per calibration, not once per sample.
+
+\section{Recovering Bias}
+
+Once the smallest eigenvector $\theta$ is known, the quadratic part can be
+written as a symmetric matrix
+
+\[
+    A_{\text{sym}} = \begin{bmatrix}
+        q_0 & q_3 & q_4 \\
+        q_3 & q_1 & q_5 \\
+        q_4 & q_5 & q_2
+    \end{bmatrix}
+    \quad\text{(or, on-device, simply } \mathrm{diag}(q_0, q_1, q_2) \text{)},
+\]
+
+and completing the square in the original quadric equation shows that its
+centre --- the bias --- satisfies the linear system
+
+\[
+    A_{\text{sym}}\, b = -\tfrac{1}{2} d, \qquad d = \begin{bmatrix} d_0 & d_1 & d_2 \end{bmatrix}^{\mathsf T}.
+\]
+
+This project solves this $3\times3$ system directly with Cramer's rule
+(\code{solve3()} in \code{linalg.c}) --- small and fixed-size enough that an
+explicit determinant-based solve is simpler and just as robust as a general
+Gaussian elimination routine would be.
+
+\section{Recovering Scale}
+
+After recentring, the quadric's shape matrix must still be rescaled so that
+it describes a sphere of radius exactly $1\,g$ once $K$ is applied, and then
+factored to extract the diagonal scale terms. For the simplified
+(axis-aligned, bias+scale-only) on-device model, $A_{\text{sym}}$ is already
+diagonal after recentring, so this factorisation is immediate: the scale for
+each axis is simply the square root of the corresponding rescaled diagonal
+entry,
+
+\[
+    \mathrm{scale}_i = \sqrt{\, (A_{\text{sym}})_{ii} \big/ \left(b^{\mathsf T} A_{\text{sym}} b - k\right) \,}.
+\]
+
+(The full, non-axis-aligned model used by the standalone host tool instead
+requires a Cholesky-like decomposition of the rescaled $A_{\text{sym}}$ to
+separate scale from non-orthogonality --- omitted here since the on-device
+fit does not model that term.)
+
+\section{Minimum Number of Positions}
+\label{sec:min-positions}
+
+A fit is only well-determined if the number of independent equations (one
+per captured orientation) is at least as large as the number of unknowns
+being solved for. For the on-device bias+scale-only model, that is six
+unknowns (three bias, three scale), so \code{ELLIPSOID\_FIT\_MIN\_POSITIONS
+= 6}. The full bias+scale+non-orthogonality model used by the standalone
+host tool has nine unknowns and correspondingly needs nine independent
+positions --- the reason this project's on-device default of six positions
+is only valid once non-orthogonality was dropped from the on-device model;
+with it included, six positions would leave the fit under-determined.
+
+``Independent'' here means more than just ``distinct'': two orientations
+whose gravity vectors point in nearly the same direction contribute nearly
+identical rows to the design matrix and do little to constrain the fit.
+The guided calibration procedure (Chapter~\ref{chap:guided-calibration})
+enforces a minimum angular separation of 30\textdegree{} between any two
+kept positions for exactly this reason.
+
+\section{On-Device Numerical Methods}
+
+\subsection{The Jacobi Eigenvalue Algorithm}
+
+Given a real symmetric matrix $A$, the Jacobi method repeatedly selects an
+off-diagonal pair $(p, q)$ with the largest (or, in the simpler cyclic
+variant used here, just the next in a fixed sweep order) magnitude, and
+applies a plane rotation
+$J(p, q, \phi) = I$ except for a $2\times2$ rotation block at indices
+$(p, q)$, chosen so that the rotation zeroes the $(p, q)$ entry of $J^{\mathsf
+T} A J$. Repeating this over all off-diagonal pairs, sweep after sweep,
+drives the off-diagonal mass monotonically toward zero; the matrix
+converges to a diagonal matrix of eigenvalues, while the accumulated product
+of rotations converges to a matrix whose columns are the corresponding
+eigenvectors. This project's implementation (\code{jacobi\_smallest\_eigenvector()})
+runs a fixed number of sweeps (60, generously more than needed for
+matrices this small) and then simply reads off the eigenvector column
+corresponding to the smallest diagonal entry.
+
+\subsection{3x3 Linear Solve}
+
+Every $3\times3$ linear solve needed elsewhere in the calibration pipeline
+(bias recovery here; the rotation composition in
+Chapter~\ref{chap:misalignment-fit}) uses direct Cramer's-rule evaluation of
+$3\times3$ determinants rather than a general-purpose Gaussian elimination
+routine. For a fixed, small size known at compile time, this avoids pivoting
+logic entirely while remaining numerically well-behaved for the
+well-conditioned matrices this calibration produces.

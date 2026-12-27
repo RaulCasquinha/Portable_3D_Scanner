@@ -1,0 +1,88 @@
+\chapter{Gyroscope Bias Calibration}
+\label{chap:gyro-calibration}
+
+\section{The Zero-Rate Offset}
+
+A MEMS gyroscope at rest should report exactly zero angular rate on every
+axis, but in practice reports a small, non-zero constant offset --- the
+zero-rate offset, or bias --- that varies between individual chips and
+drifts slowly with temperature. Left uncorrected, this bias integrates
+directly into the orientation estimate: a bias of even a fraction of a
+degree per second, integrated continuously, accumulates into a noticeable
+heading error within seconds and a large one within minutes. This matters
+even more for this project than it might otherwise, because (as
+Chapter~\ref{chap:position-estimation} explains) orientation error feeds
+directly into position error via incorrect gravity cancellation.
+
+\section{Why a Single Snapshot Is Fragile}
+
+The simplest possible bias estimate is a short average taken once, at boot,
+while assuming the device is stationary: sample the gyroscope for about a
+second, average the three axes, and subtract that average from every
+subsequent reading. This project's firmware still does exactly this as a
+fallback (\code{HAL\_IMU::begin()}), but treats it explicitly as a
+fallback rather than the primary calibration path, for two reasons:
+
+\begin{itemize}
+    \item A one-second window gives a noisy estimate --- averaging over
+          roughly 100--200 samples (at the LSM6DS3's typical output rate)
+          reduces random noise by only a factor of roughly ten to
+          fifteen relative to a single sample, nowhere near as much
+          averaging as a calibration procedure that runs for several
+          seconds across multiple capture windows can provide.
+    \item It assumes the device is perfectly still for that one specific
+          second at boot --- a single violated assumption (the device was
+          nudged, or placed down firmly enough to introduce a brief
+          vibration) corrupts the entire bias estimate for the rest of
+          the session, with no way to detect or recover from it later.
+\end{itemize}
+
+\section{Harvesting Bias From Every Accelerometer Capture Window}
+
+The guided calibration procedure (Chapter~\ref{chap:guided-calibration})
+already requires the device to be held perfectly still for an extended
+window --- typically 200 samples, roughly two seconds --- at each of six or
+more positions, plus two reference captures, purely for the accelerometer
+fit. Since the device is already confirmed stationary during every one of
+those windows, this project's \code{CalibSession} accumulates gyroscope
+samples during the exact same windows, at no additional cost to the
+operator: with the default parameters, up to $8 \times 200 = 1600$ samples
+contribute to the final gyroscope bias estimate, roughly an order of
+magnitude more averaging than the one-second fallback achieves.
+
+\section{Rejecting Contaminated Windows}
+
+A capture window is only a valid source of gyroscope bias data if the
+device was \emph{actually} stationary throughout it --- and the guided
+procedure's own stability check already exists to confirm exactly that
+before accepting an accelerometer sample. An early version of this
+project's calibration code accumulated gyroscope samples into a single
+running sum unconditionally, as each window's samples were read, before
+that window's stationarity check had been evaluated. This meant that a
+rejected window --- one where the accelerometer's measured variance was too
+high, because the device moved during sampling --- still contributed its
+gyroscope samples to the bias estimate, even though those samples reflect
+real angular velocity from the motion that caused the rejection, not noise
+around a true bias of zero.
+
+The fix was to accumulate each window's gyroscope sum into a
+\emph{local}, per-window variable first, and only fold that local sum into
+the session's running total after the corresponding accelerometer window
+has passed its own stillness check:
+
+\begin{lstlisting}
+measureStationary(led, samples, meanAccel, stdMag, gyroSumLocal);
+if (stdMag > STILL_G) {
+    // window rejected - gyroSumLocal is discarded entirely
+    continue;
+}
+gyroSum[0] += gyroSumLocal[0];
+gyroSum[1] += gyroSumLocal[1];
+gyroSum[2] += gyroSumLocal[2];
+gyroCount  += samples;
+\end{lstlisting}
+
+This is a small code change with an outsized correctness consequence: a
+single rejected, motion-contaminated window folded into an otherwise clean
+average of a thousand-plus samples can shift the estimated bias by far more
+than the noise reduction that average was meant to buy in the first place.

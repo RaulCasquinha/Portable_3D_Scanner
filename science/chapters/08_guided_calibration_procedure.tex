@@ -1,0 +1,155 @@
+\chapter{The Guided Calibration Procedure}
+\label{chap:guided-calibration}
+
+\section{Design Goals}
+
+The calibration mathematics of the preceding three chapters are only useful
+if an operator can actually produce the data they need --- six or more
+sufficiently distinct, genuinely stationary orientation captures, plus two
+carefully-oriented reference captures --- without a computer screen in
+front of them, since the device itself has no display. This project's
+design goals for the capture procedure were:
+
+\begin{itemize}
+    \item Run entirely on the microcontroller, triggered by one serial byte
+          from the host and requiring no further host interaction until it
+          finishes or fails.
+    \item Communicate every state the operator needs to react to ---
+          ``keep moving,'' ``too close to a position you already captured,''
+          ``hold still, about to sample'' --- using only the one output
+          device available: a single RGB LED.
+    \item Reject bad data automatically (motion during sampling, positions
+          too similar to ones already captured) rather than relying on the
+          operator's judgement.
+\end{itemize}
+
+\section{Stability Detection}
+
+Before any capture is attempted, the firmware continuously classifies the
+device as either ``moving'' or ``stable'' using a short rolling window (8
+samples) of recent accelerometer readings. Within that window it computes
+the combined per-axis standard deviation,
+
+\[
+    \sigma = \sqrt{\frac{1}{N}\sum_{i=1}^{N} \left\lVert a_i - \bar a \right\rVert^2},
+\]
+
+and classifies the device as stable only once $\sigma$ falls below a fixed
+threshold ($0.020\,g$). This is a deliberately simple, threshold-based
+stillness detector rather than a more statistically rigorous one (such as a
+generalised likelihood-ratio test, common in high-end pedestrian
+navigation literature); for a human-paced, several-second-per-position
+calibration procedure, the simpler detector is more than adequate and far
+easier to reason about and tune by hand.
+
+\section{Position Separation Checking}
+
+A captured orientation only contributes useful information to the
+ellipsoid fit (Section~\ref{sec:min-positions}) if it is meaningfully
+different from every orientation already captured. The firmware checks the
+angle between the current stable reading and every previously kept
+position,
+
+\[
+    \angle(a, b) = \arccos\!\left(\frac{a \cdot b}{\lVert a \rVert \lVert b \rVert}\right),
+\]
+
+and refuses to accept a new position unless it is at least
+30\textdegree{} from every existing one. This both guards the numerical
+conditioning of the fit and prevents an operator from accidentally
+``completing'' the procedure by holding the device in nearly the same pose
+repeatedly.
+
+\section{The RGB LED as a User Interface}
+
+With no display, the entire procedure is communicated through four LED
+states, each tied directly to one of the conditions above:
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{LED state} & \textbf{Meaning} \\
+\midrule
+Yellow & Moving --- not yet stable. \\
+Red (solid) & Stable, but too close to an already-kept position. \\
+Green & Stable and far enough from existing positions --- about to sample. \\
+Red (fast blink) & Actively sampling (countdown and averaging window). \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Green is held continuously for a short debounce period (500\,ms) before a
+capture begins, so a momentary flicker through an acceptable pose does not
+immediately trigger sampling.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[height=0.75\textheight,keepaspectratio]{diagrams/out/calibration_state_machine.png}
+    \caption{The guided calibration procedure's state machine.}
+    \label{fig:calibration-state-machine}
+\end{figure}
+
+\section{State Machine}
+
+At the level of the overall procedure, rather than the per-sample LED
+state, the firmware walks through a fixed sequence:
+
+\begin{enumerate}
+    \item Repeat \textbf{wait for stable $\rightarrow$ check separation
+          $\rightarrow$ sample} until the requested number of positions
+          (default six, raised automatically if fewer than the ellipsoid
+          fit's minimum are requested) have been accepted.
+    \item Run the ellipsoid fit (Chapter~\ref{chap:ellipsoid-fit}) on the
+          accepted positions to obtain bias and scale.
+    \item Capture a $+Z$-up reference, then a LiDAR-up reference
+          (Chapter~\ref{chap:misalignment-fit}), each following the same
+          wait-for-stable/sample pattern (without the separation check,
+          since there is nothing to separate from).
+    \item Run the misalignment fit to obtain the final rotation, compose
+          the full correction matrix $K$, and finalise the gyroscope bias
+          accumulated across every accepted window
+          (Chapter~\ref{chap:gyro-calibration}).
+    \item Apply the result immediately (so the rest of the firmware starts
+          using it without a reboot) and persist it to flash.
+\end{enumerate}
+
+Any timeout (ten minutes of waiting for a stable pose, generously long so
+an operator is never rushed) aborts the procedure and reports the failure
+over the existing log channel.
+
+\section{Persistence to Flash}
+
+A successful calibration is written to the ESP32's non-volatile storage
+(via the Arduino \code{Preferences} API, a thin wrapper over the
+underlying NVS key-value store) as three small binary blobs: the bias
+vector, the $3\times3$ correction matrix, and the gyroscope bias vector.
+\code{HAL\_IMU::begin()} attempts to load this record first, on every boot,
+before falling back to the compiled-in default coefficients and the
+quick one-second gyroscope average described in
+Chapter~\ref{chap:gyro-calibration} --- so a calibration performed once
+survives power cycles and reflashes of the main application logic (though
+not a full chip erase), without requiring the operator to paste any
+constants back into source code.
+
+\section{The Standalone Host-Driven Alternative}
+\label{sec:standalone-tool}
+
+This project's on-device procedure is a purpose-built simplification of an
+existing, more general calibration tool originally developed for an
+STM32-based accelerometer project (\code{ArduinoProject/accel-calibration/}),
+consisting of an STM32 firmware and a Python/DearPyGui host application
+that performs the fit on the PC side instead of on the microcontroller.
+That original tool supports the full bias+scale+non-orthogonality model
+(Chapter~\ref{chap:ellipsoid-fit}) and an interactive, operator-paced
+capture flow (press a key to confirm each position, watch live readings on
+screen).
+
+This project includes a direct port of that same wire protocol to the
+ESP32 (\code{ArduinoProject/accel-calibration/arduino/AccelCalibArduino/}),
+letting the unmodified host application drive this hardware exactly as it
+would the original STM32 board. Its output --- ready-to-paste
+\code{ACCEL\_CAL\_BIAS\_G}/\code{ACCEL\_CAL\_K} \code{\#define} constants ---
+remains a valid, fully manual alternative to the on-device procedure
+described in this chapter, useful when the fuller non-orthogonality
+correction is wanted or when working from a PC screen is more convenient
+than reading an LED.

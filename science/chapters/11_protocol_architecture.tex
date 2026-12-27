@@ -1,0 +1,122 @@
+\chapter{Communication Protocol and Software Architecture}
+\label{chap:protocol-architecture}
+
+\section{Binary Packet Framing}
+
+Every message the firmware sends to the host follows one fixed frame:
+
+\[
+    \texttt{[ 0xAA | 0xBB ]} \;\; \texttt{[ TYPE : 1B ]} \;\; \texttt{[ LEN : 1B ]} \;\; \texttt{[ PAYLOAD ]} \;\; \texttt{[ CRC8 : 1B ]}
+\]
+
+The two-byte synchronisation sequence lets a decoder that attached to the
+stream mid-packet (as the host application always does, since serial ports
+carry no inherent framing) resynchronise reliably: if the next byte after
+an apparent \code{0xAA} is not \code{0xBB}, the decoder simply treats the
+\code{0xAA} as ordinary data and keeps scanning, rather than
+misinterpreting an arbitrary byte sequence as a valid frame.
+
+\section{Packet Types}
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Type} & \textbf{ID} & \textbf{Payload} \\
+\midrule
+POINT  & 0x01 & $x, y, z, o_x, o_y, o_z$ --- 6 $\times$ float32 LE (24 B) \\
+POSE   & 0x02 & $p_x, p_y, p_z, \text{pitch}, \text{roll}, \text{yaw}$ --- 6 $\times$ float32 LE (24 B) \\
+LOG    & 0x03 & UTF-8 text (variable, max 251 B) \\
+STATUS & 0x04 & $\text{lidarOk}, \text{imuOk}$ --- 2 $\times$ uint8 (2 B) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The sensor origin $(o_x, o_y, o_z)$ carried by a POINT packet is captured at
+the \emph{start} of the scan-and-average accumulation window described in
+Section~\ref{sec:accumulator}, not at the moment the packet is transmitted
+--- the two can differ by several sample periods, and using the window's
+start keeps every point in a given average geometrically consistent with
+the same sensor pose.
+
+\section{CRC-8 Integrity Check}
+
+The final byte of every frame is a CRC-8/SMBUS checksum (polynomial
+\code{0x07}, initial value \code{0x00}) computed over the type, length, and
+payload bytes. Because the decoder resynchronises on the two-byte sync
+sequence alone, the checksum exists specifically to catch the case where a
+spurious \code{0xAA 0xBB} byte pair happens to appear inside corrupted or
+unrelated data: without it, such a coincidence would otherwise be accepted
+as a well-formed (but garbage) packet.
+
+\subsection{A Design Lesson: One-Shot Packets Are Fragile}
+
+The STATUS packet was originally sent only once, at boot and again on each
+new USB-CD\-C host connection edge. In practice, this proved unreliable: a
+host application frequently opens its serial port \emph{after} the device
+has already enumerated and sent its one-shot status, and the tiny USB-CDC
+transmit buffer can overflow and silently drop that single send before any
+host is actually reading from it. POINT and POSE packets never exhibited
+this problem, because they are sent continuously --- a host that misses
+one simply receives the next. The fix applied here generalises: STATUS is
+now resent on a fixed period (roughly once per second) for as long as a
+host is connected, trading a negligible amount of bandwidth for the
+guarantee that a host connecting at an arbitrary time will see it promptly,
+rather than relying on a one-shot send landing at exactly the right moment.
+
+\section{Host-to-Device Commands}
+
+Two single-byte commands flow in the opposite direction, from host to
+device, over the same serial link:
+
+\begin{itemize}
+    \item \code{'C'} --- start the guided calibration procedure
+          (Chapter~\ref{chap:guided-calibration}), pausing normal scanning
+          until it completes or times out.
+    \item \code{'R'} --- reset reference: zero orientation, position,
+          velocity, and the Madgwick filter's internal quaternion, defining
+          the current pose as the new coordinate origin.
+          \label{sec:reference-reset}
+\end{itemize}
+
+These are plain, unframed bytes, deliberately distinct from the binary
+packet protocol above --- the firmware inspects the very first byte at the
+top of its main loop before falling into normal packet handling, so a
+stray \code{'C'} or \code{'R'} byte arriving mid-stream (which should not
+happen under normal operation, since the host only sends these
+deliberately) is the only case that could be misinterpreted; ordinary
+packet-stream traffic flows device-to-host only, so no conflict arises in
+practice.
+
+The host application's ``Reset Reference'' button sends \code{'R'} before
+clearing its own local view, so the device's internal pose and the host's
+displayed point cloud are re-zeroed together rather than the host
+silently resetting its display while the device keeps reporting pose
+relative to a stale origin.
+
+\section{The Scan-and-Average Accumulator}
+\label{sec:accumulator}
+
+Individual LiDAR readings are noisy enough, relative to the precision
+useful for a point cloud, that the firmware batches several consecutive
+readings before transmitting a point. Up to \code{ACC\_N} (5) valid
+readings are averaged into one POINT packet --- but only if the device has
+not moved appreciably during that window: if orientation changes by more
+than $\texttt{ORI\_THRESH} = 0.017\,\text{rad}$ ($\approx 1$\textdegree) or
+position changes by more than $\texttt{POS\_THRESH} = 2\,\text{mm}$ before
+the buffer fills, the partial average is flushed immediately and a new
+window begins at the new pose. This prevents the accumulator from silently
+blending distance readings taken from two different vantage points into
+one, geometrically meaningless, averaged point.
+
+\section{Layered Firmware Architecture}
+
+The packet encoder (\code{Data\_AppLayer}) and the raw transport wrapper
+(\code{Data\_TransportLayer}) are kept strictly separate from one another
+and from every sensor-facing module described in earlier chapters: nothing
+above the transport layer knows that the underlying channel is
+\code{Serial.write()} rather than, say, a future wireless link, and nothing
+in the calibration or fusion code knows that its results are eventually
+serialised into AA/BB-framed packets at all. This separation is what let
+every technique in this report be described, tested in principle, and
+revised independently of the communication layer that eventually carries
+its results off the device.

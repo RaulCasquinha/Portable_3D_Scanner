@@ -1,0 +1,141 @@
+\chapter{Sensor Frame Alignment}
+\label{chap:sensor-frame-alignment}
+
+\section{Why Gyroscope and Accelerometer Must Share a Frame}
+
+An IMU reports both an accelerometer and a gyroscope reading at every
+sample, but nothing about the chip itself guarantees that calling ``X,''
+``Y,'' and ``Z'' the same thing for both sensors is meaningful in a shared,
+external sense. On the LSM6DS3, the accelerometer and gyroscope are
+physically the same silicon die, so their raw axes \emph{do} coincide with
+each other --- but neither necessarily coincides with any axis that matters
+to the application, such as ``straight ahead, where the distance sensor
+points'' or ``straight up, against gravity.''
+
+Sensor fusion --- combining a gyroscope's angular rate with an
+accelerometer's gravity reference to estimate orientation (the subject of
+Chapter~\ref{chap:orientation-estimation}) --- only works if both
+measurements are expressed in the \emph{same} coordinate frame at every
+instant. If the gyroscope's reported ``rotation about X'' and the
+accelerometer's reported ``X component of gravity'' do not refer to the same
+physical direction, a fusion filter has no way to reconcile them: it will
+either fight itself (the gyroscope says the device is levelling out while
+the accelerometer insists it is still tilted) or silently converge to a
+wrong, but self-consistent, orientation.
+
+\section{Mounting Misalignment as a Rotation}
+
+In this project, the IMU chip sits on its carrier board at a fixed, but
+unknown-at-design-time, orientation relative to the scanner's enclosure and
+to the LiDAR's beam direction. Physically, this means there exists some
+fixed rotation matrix $R_{\text{mount}}$ such that
+
+\[
+    v_{\text{body}} = R_{\text{mount}} \, v_{\text{sensor}}
+\]
+
+for any vector $v$ --- gravity, angular velocity, or anything else measured
+in the chip's raw sensor axes --- where $v_{\text{body}}$ is the same
+physical vector expressed in the enclosure's ``body'' frame (the frame in
+which ``forward'' means where the LiDAR points and ``up'' means against
+gravity when the device sits level).
+
+Critically, $R_{\text{mount}}$ is a single, fixed rotation that applies
+identically to \emph{every} vector quantity measured by the chip --- it does
+not matter whether that vector is a gravity reading from the accelerometer
+or an angular-rate reading from the gyroscope, because both are measured
+relative to the same physical die.
+
+\section{Sharing One Rotation Between Both Sensors}
+
+This project's accelerometer calibration (Chapters~\ref{chap:ellipsoid-fit}
+and~\ref{chap:misalignment-fit}) already determines a correction matrix $K$
+that includes exactly this mounting rotation as its dominant component
+(along with smaller bias and scale corrections specific to the
+accelerometer). The firmware therefore reuses that same $K$ to rotate the
+gyroscope's readings into the identical frame, via
+\code{AccelCalib\_ApplyRotation()} --- a version of the correction that
+applies only the rotation, deliberately omitting the bias subtraction and
+scale factors that are specific to the accelerometer's units and do not
+apply to an angular-rate measurement in degrees per second.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.9\textwidth]{diagrams/out/sensor_frame_alignment.png}
+    \caption{Both sensors are rotated by the same mounting-correction
+             matrix $K$ before any further processing, so orientation
+             fusion never has to reconcile two different ideas of what
+             ``X'' means.}
+    \label{fig:sensor-frame-alignment}
+\end{figure}
+
+This single design decision --- deriving the gyroscope's rotation from the
+same source as the accelerometer's, instead of fitting it separately ---
+replaced an earlier, less reliable approach, described next, and is the
+basis on which the Madgwick filter in Chapter~\ref{chap:orientation-estimation}
+is able to assume its two inputs already agree.
+
+\subsection{A Failed Alternative: Manually Guessed Axis Permutation}
+\label{sec:double-rotation}
+
+An earlier version of this firmware determined the gyroscope's axis mapping
+by direct physical experiment: rotate the device about a known physical
+axis, observe which reported angle changes, and manually permute and
+sign-flip the raw gyroscope components to match. This produced a plausible-
+looking result (orientation tracked roughly correctly under manual
+inspection), but introduced a subtle and serious bug once combined with the
+accelerometer calibration's own correction matrix: the accelerometer's $K$
+matrix \emph{already} performs almost exactly the same mounting rotation
+(since it was derived from physical reference captures taken with the
+device held in known orientations), so applying the manually-derived
+gyroscope permutation \emph{in addition to} using the calibrated
+accelerometer reading amounted to rotating the system by approximately the
+same angle twice.
+
+The symptom was immediate and dramatic: position estimates that should have
+stayed near zero while the device sat still instead diverged within
+seconds, because gravity was no longer being subtracted along the correct
+world-frame axis once the double rotation was in effect ---
+Section~\ref{sec:zupt} discusses why even a small residual error of this
+kind, left uncorrected, compounds catastrophically under double
+integration.
+
+The fix was not to re-derive a better manual permutation, but to recognise
+that a correct rotation already existed --- computed rigorously, from
+measured data, for the accelerometer --- and to stop computing a second,
+independent, approximate one by hand. This is a specific instance of a
+general lesson: when two subsystems need the same piece of derived
+information, deriving it twice independently is a reliability hazard even
+when each derivation is individually defensible, because nothing guarantees
+the two derivations agree, and disagreements of this kind rarely fail
+loudly.
+
+\section{Empirical Diagnosis of Axis Mapping}
+
+Even after routing the gyroscope through the shared $K$ matrix, verifying
+\emph{which} physical rotation axis corresponds to which reported angle
+(pitch, roll, yaw) still required direct physical testing, because the
+mapping depends on a second, independent fact that the accelerometer
+calibration alone cannot determine: which direction the device's designer
+intends to call ``forward.'' This project's convention, established by
+testing, is:
+
+\begin{itemize}
+    \item \textbf{Pitch} --- rotation about body-X (nose up/down).
+    \item \textbf{Roll} --- rotation about body-Y, specifically chosen so
+          that this axis coincides with the direction the LiDAR physically
+          points (Chapter~\ref{chap:misalignment-fit} explains how a second
+          calibration reference pins this down).
+    \item \textbf{Yaw} --- rotation about body-Z (heading, around the
+          vertical axis when the device sits level).
+\end{itemize}
+
+The practical diagnostic procedure --- used twice in this project, once for
+the original manual permutation and once to verify the shared-rotation
+approach still produced the right sign on each axis --- is simple and
+requires no instrumentation beyond the device's own serial output: rotate
+the device by hand about one physical axis at a time, holding the other two
+fixed, and confirm that exactly one reported angle changes, with the
+expected sign, for each. Any axis that moves two reported angles
+simultaneously, or moves the expected angle with the wrong sign, indicates a
+remaining mismatch between the assumed and actual mounting rotation.

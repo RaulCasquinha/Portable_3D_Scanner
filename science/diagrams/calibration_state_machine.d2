@@ -1,0 +1,48 @@
+direction: down
+
+Idle: {
+  label: "Idle\n(waiting for 'C')"
+  shape: oval
+}
+Moving: {
+  label: "Yellow\nmoving"
+}
+TooClose: {
+  label: "Red (solid)\ntoo close to\nkept position"
+}
+Ready: {
+  label: "Green\nstable + ready\n(500ms debounce)"
+}
+Sampling: {
+  label: "Red (blink)\nsampling N readings"
+}
+CheckCount: {
+  label: "positions\nkept >= 6 ?"
+  shape: diamond
+}
+RefZ: {
+  label: "+Z-up\nreference capture"
+}
+RefLidar: {
+  label: "LiDAR-up\nreference capture"
+}
+Fit: {
+  label: "Ellipsoid fit +\nmisalignment fit"
+}
+Done: {
+  label: "Apply + persist\nto flash"
+  shape: oval
+}
+
+Idle -> Moving: "'C' received"
+Moving -> TooClose: "stable, too close"
+Moving -> Ready: "stable, far enough"
+TooClose -> Moving: "moves again"
+Ready -> Sampling: "held 500ms"
+Sampling -> Moving: "moved during\nsampling (retry)"
+Sampling -> CheckCount: "sample accepted"
+CheckCount -> Moving: "no"
+CheckCount -> RefZ: "yes"
+RefZ -> RefLidar: "reference accepted"
+RefLidar -> Fit
+Fit -> Done

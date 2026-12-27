@@ -1,0 +1,44 @@
+direction: right
+
+RawGyro: {
+  label: "Raw gyro\n(sensor axes)"
+  shape: rectangle
+}
+RawAccel: {
+  label: "Raw accel\n(sensor axes)"
+  shape: rectangle
+}
+
+K: {
+  label: "K = M · S\n(shared mounting rotation\n+ bias + scale)"
+  shape: rectangle
+  style.fill: "#fdf3d8"
+}
+
+BodyGyro: {
+  label: "Gyro, body frame\n(rad/s)"
+  shape: rectangle
+}
+BodyAccel: {
+  label: "Accel, body frame\n(g, calibrated)"
+  shape: rectangle
+}
+
+Madgwick: {
+  label: "Madgwick filter"
+  shape: rectangle
+  style.fill: "#dcebfd"
+}
+
+RawGyro -> K: "ApplyRotation()\n(no bias/scale)"
+RawAccel -> K: "Apply()\n(bias + K)"
+K -> BodyGyro
+K -> BodyAccel
+BodyGyro -> Madgwick: "propagate"
+BodyAccel -> Madgwick: "correct"
+
+Note: {
+  label: "Same K for both sensors:\nfusion requires they already\nagree on one frame."
+  shape: text
+  style.font-size: 14
+}

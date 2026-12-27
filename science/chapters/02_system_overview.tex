@@ -1,0 +1,99 @@
+\chapter{System Overview}
+
+\section{Hardware}
+
+The scanner's electronics consist of three active components sharing a
+single I\textsuperscript{2}C bus plus one UART-equivalent link to the host:
+
+\begin{itemize}
+    \item \textbf{ESP32-S3} --- a dual-core microcontroller with native
+          USB, used here in its USB-CDC mode so that the Arduino
+          \code{Serial} object maps directly onto a virtual COM port with
+          no separate USB-to-UART bridge chip required. It also has an
+          onboard addressable WS2812 RGB LED (GPIO48 on the
+          ESP32-S3-DevKitC-1 board used in this project), which this
+          project repurposes as a status/guidance display.
+    \item \textbf{VL53L0X} --- a time-of-flight distance sensor from ST,
+          accessed through Pololu's Arduino library. It reports a single
+          scalar distance per reading, in millimetres, along one fixed
+          beam direction. It has no notion of orientation; the firmware is
+          entirely responsible for knowing which direction that beam
+          points at the moment of each reading.
+    \item \textbf{LSM6DS3} --- a six-axis IMU (3-axis accelerometer +
+          3-axis gyroscope) from ST, accessed through SparkFun's Arduino
+          library. The accelerometer measures specific force (which, at
+          rest, is dominated by gravity) along its three sensing axes; the
+          gyroscope measures angular rate about the same three axes.
+\end{itemize}
+
+Figure~\ref{fig:system-architecture} shows how these pieces connect to the
+firmware's internal layers and to the host application.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.95\textwidth]{diagrams/out/system_architecture.png}
+    \caption{Hardware and software components, and how data flows between
+             them.}
+    \label{fig:system-architecture}
+\end{figure}
+
+\section{Firmware Architecture}
+
+The firmware (\code{PortableScanner3D.ino} and the modules under its
+\code{src/} tree) is organised in strict layers:
+
+\begin{itemize}
+    \item \textbf{HAL} (hardware abstraction layer) --- one class per
+          physical sensor or actuator: \code{HAL\_LiDAR}, \code{HAL\_IMU},
+          \code{HAL\_RGBLed}. Each HAL class owns exactly one piece of
+          hardware and exposes a small, typed interface; nothing above
+          this layer talks to a vendor library directly.
+    \item \textbf{Util} --- pure computation with no hardware dependency:
+          geometric conversion (\code{PointGeometry}), the accelerometer
+          calibration and fitting mathematics (\code{AccelCalib}), and the
+          orientation filter (\code{AHRS}).
+    \item \textbf{Data} --- the communication protocol: a typed binary
+          packet encoder (\code{AppLayer}) sitting on top of a thin
+          transport wrapper (\code{TransportLayer}) around
+          \code{Serial.write()}.
+    \item \textbf{App} --- the \code{.ino} file itself, which owns
+          \code{setup()}/\code{loop()}, the scan-and-average accumulator,
+          and dispatches the small set of host-to-device serial commands.
+\end{itemize}
+
+This layering means every one of the techniques described in later chapters
+--- the ellipsoid fit, the Madgwick filter, the zero-velocity update --- is
+implemented as pure, hardware-independent computation that can be reasoned
+about (and, in principle, unit-tested) without touching a real sensor.
+
+\section{Data Flow}
+
+Each iteration of the main loop, when both sensors are present:
+
+\begin{enumerate}
+    \item \code{HAL\_IMU::read()} produces an updated orientation and
+          position estimate (Chapters~\ref{chap:orientation-estimation}
+          and \ref{chap:position-estimation} explain exactly how).
+    \item \code{HAL\_LiDAR::readDistance()} produces a distance reading, if
+          one is available.
+    \item \code{toWorldPoint()} combines the distance with the current
+          position and orientation to produce one 3D point in the
+          scanner's reference frame.
+    \item A small accumulator batches several consecutive points together
+          (Section~\ref{sec:accumulator}) before handing the averaged
+          point to the packet encoder.
+    \item \code{Data\_AppLayer} frames the point as a typed, checksummed
+          binary packet; \code{Data\_TransportLayer} writes the raw bytes
+          to the USB-CDC serial port.
+\end{enumerate}
+
+\section{Host Application}
+
+A Python application (\code{PythonProject/}, built on DearPyGui) reads the
+raw byte stream, decodes it back into typed packets, accumulates points into
+a ray-aware point cloud (merging samples that plausibly came from the same
+physical surface patch), and renders the result in an interactive 3D view.
+It also offers Poisson surface reconstruction for turning the point cloud
+into a mesh, and a simulator backend that ray-casts against an arbitrary
+STL/OBJ model so that the full pipeline --- except for the firmware itself
+--- can be exercised without any hardware at all.

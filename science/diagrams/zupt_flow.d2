@@ -1,0 +1,42 @@
+direction: down
+
+Sample: {
+  label: "New IMU sample\n(a_world, omega_body)"
+  shape: oval
+}
+Check: {
+  label: "|a_world| < 300 mm/s²\nAND\n|omega_body| < 3 deg/s ?"
+  shape: diamond
+}
+Count: {
+  label: "stillCount++\n(capped at 5)"
+}
+Reset: {
+  label: "stillCount = 0"
+}
+Debounce: {
+  label: "stillCount >= 5 ?"
+  shape: diamond
+}
+ZUPT: {
+  label: "ZUPT:\nv = 0"
+  style.fill: "#fdf3d8"
+}
+Leak: {
+  label: "Leaky integration:\nv = v*0.98 + a_world*dt"
+  style.fill: "#dcebfd"
+}
+Integrate: {
+  label: "p += v*dt"
+  shape: oval
+}
+
+Sample -> Check
+Check -> Count: "quiet"
+Check -> Reset: "moving"
+Count -> Debounce
+Reset -> Leak
+Debounce -> ZUPT: "yes"
+Debounce -> Leak: "no"
+ZUPT -> Integrate
+Leak -> Integrate

@@ -1,0 +1,49 @@
+\documentclass[11pt]{report}
+
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, allcolors=blue, pdftitle={Portable 3D Scanner --- Sensor Fusion and Calibration Techniques}}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    columns=fullflexible,
+    keywordstyle=\color{blue},
+    commentstyle=\color{gray},
+}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Sensor Fusion and Calibration Techniques in a Handheld 3D Scanner}
+\author{Portable 3D Scanner --- Technical Report}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\input{chapters/01_introduction}
+\input{chapters/02_system_overview}
+\input{chapters/03_hardware_bringup}
+\input{chapters/04_sensor_frame_alignment}
+\input{chapters/05_accelerometer_calibration}
+\input{chapters/06_misalignment_fit}
+\input{chapters/07_gyroscope_calibration}
+\input{chapters/08_guided_calibration_procedure}
+\input{chapters/09_orientation_estimation}
+\input{chapters/10_position_estimation}
+\input{chapters/11_protocol_architecture}
+\input{chapters/12_limitations_future_work}
+\input{chapters/13_conclusion}
+
+\end{document}

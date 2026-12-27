@@ -1,0 +1,144 @@
+\chapter{Hardware Bring-Up and Diagnosis}
+\label{chap:hardware-bringup}
+
+\section{Library Migration}
+
+The project originally targeted the LSM6DS3 through the
+\code{Arduino\_LSM6DS3} library, which exposes a single pre-declared global
+object named \code{IMU} and a small, fixed API
+(\code{readAcceleration()}, \code{readGyroscope()}). That library turned
+out not to work reliably on this hardware, and the project migrated to
+SparkFun's \code{SparkFunLSM6DS3} library instead.
+
+The two libraries are not drop-in replacements for one another, and several
+early bugs in this project came directly from code written for one
+library's conventions while linking against the other:
+
+\begin{itemize}
+    \item \code{Arduino\_LSM6DS3} exposes a global \code{IMU} object
+          automatically; \code{SparkFunLSM6DS3} does not --- the sketch
+          must declare its own \code{LSM6DS3} instance.
+    \item \code{Arduino\_LSM6DS3}'s accelerometer/gyroscope getters
+          (\code{readAcceleration}, \code{readGyroscope}) have no SparkFun
+          equivalent of that name; SparkFun's API uses
+          \code{readFloatAccelX()}/\code{readFloatAccelY()}/\code{readFloatAccelZ()}
+          and the \code{readFloatGyro*} equivalents, returning one axis per
+          call rather than three by reference.
+    \item SparkFun's \code{begin()} returns a \code{status\_t} enum whose
+          success value, \code{IMU\_SUCCESS}, is \code{0} --- so a careless
+          \code{if (!imu.begin())} silently inverts the success/failure
+          check, since \code{!0} is \emph{true}. This specific inversion
+          bug surfaced repeatedly during development and is worth calling
+          out explicitly: a bare logical negation of an enum return value
+          is only safe when the enum's success value is non-zero, which is
+          an unusual (if not rare) convention. The correct check compares
+          explicitly against the named constant:
+          \code{imu.begin() != IMU\_SUCCESS}.
+\end{itemize}
+
+\section{Symptoms of a Faulty I\textsuperscript{2}C Link}
+
+Before any calibration or fusion technique can be meaningfully applied, the
+raw sensor readings have to be trustworthy in the first place. Early in this
+project's hardware bring-up, they were not: the IMU returned numbers that
+were not just noisy, but physically impossible.
+
+Running SparkFun's own minimal example sketch (bypassing every line of this
+project's own firmware) on the physical board produced output such as:
+
+\begin{lstlisting}
+Thermometer:
+ Degrees C = 985.1875
+Accelerometer:
+ X = 7.4971
+ Y = 0.0000
+ Z = 7.4971
+Gyroscope:
+ X = 1075.4100
+ Y = 0.0000
+ Z = -17.9200
+\end{lstlisting}
+
+Three details in this output, taken together, point unambiguously at a
+hardware-level I\textsuperscript{2}C fault rather than a firmware bug:
+
+\begin{enumerate}
+    \item A reported temperature of 985\textdegree C is outside the
+          physically possible operating range of the chip (roughly
+          $-40$\textdegree C to $+85$\textdegree C) by several orders of
+          magnitude.
+    \item A gyroscope reading of 1075\textdegree/s exceeds the sensor's
+          maximum configurable full-scale range.
+    \item The exact same numeric value (\code{7.4971}, \code{1075.4100})
+          reappears across different axes and different samples. Genuine
+          sensor noise does not produce exact repeats like this; stuck or
+          corrupted register reads do, because the microcontroller is
+          re-reading the same stale byte pattern left on the bus.
+\end{enumerate}
+
+In this project's case, the root cause was a disconnected wire on the I\textsuperscript{2}C
+link --- a cold or absent physical connection, not a software defect. Once
+reseated, the identical example sketch produced physically plausible
+readings (room-temperature values near 20--25\textdegree C, a gyroscope
+reading near zero at rest).
+
+\section{Diagnostic Methodology}
+
+The general methodology that resolved this, and that is worth stating as a
+reusable principle, was:
+
+\begin{enumerate}
+    \item \textbf{Isolate the variable.} Run the vendor's own minimal
+          example, with none of this project's own code involved, before
+          suspecting anything written for this project specifically. If a
+          bug reproduces in a 40-line example sketch with no custom logic
+          at all, it cannot be a bug in thousands of lines of
+          project-specific firmware.
+    \item \textbf{Check plausibility before correctness.} A temperature of
+          985\textdegree C does not need statistical analysis to be
+          recognised as wrong --- it needs a basic sanity check against
+          the physically possible range. Many subtle bugs hide behind
+          plausible-looking numbers; implausible numbers are a much faster
+          signal, and should be checked first.
+    \item \textbf{Look for exact repetition.} Random noise and systematic
+          corruption look different under inspection: noise varies
+          continuously, while a stuck bus or a bad read tends to produce
+          exact, bit-for-bit repeated values. Seeing the identical value
+          on two different axes, or two different samples in a row, is
+          strong evidence of a communication fault rather than an
+          algorithmic one.
+    \item \textbf{Reseat before you rewrite.} On a breadboard or
+          hand-wired prototype, a loose jumper is a far more common
+          failure mode than a defective chip, and costs seconds to rule
+          out compared to hours of chasing a non-existent software bug.
+\end{enumerate}
+
+\section{Lessons Learned}
+
+Several of the orientation and position bugs described in later chapters of
+this report were, for a time, incorrectly suspected to be calibration or
+sensor-fusion defects, when the underlying cause was unrelated hardware or
+plumbing:
+
+\begin{itemize}
+    \item An inflated first \code{dt} value (Section~\ref{sec:dt-staleness})
+          caused by resetting a timing baseline too early in
+          \code{setup()}, which produced a single, enormous velocity spike
+          on the very first \code{read()} call --- a timing bug, not a
+          physics or calibration bug, despite manifesting as ``the position
+          flies out instantly.''
+    \item A double application of the mounting-rotation correction
+          (Section~\ref{sec:double-rotation}), caused by manually
+          re-deriving an axis permutation that the accelerometer
+          calibration's correction matrix already encoded --- an
+          architectural/bookkeeping bug, not a numerical one.
+\end{itemize}
+
+The recurring theme is that a system built from several independently
+reasonable pieces can fail in ways that \emph{look} like a defect in one
+specific piece (``the IMU is bad,'' ``the filter is wrong'') but are
+actually a mismatch \emph{between} pieces. The diagnostic discipline that
+resolves a loose wire --- isolate the variable, check plausibility, look for
+exact repetition --- generalises directly to resolving those
+interface-level mismatches too, and is applied again explicitly in
+Chapter~\ref{chap:sensor-frame-alignment}.

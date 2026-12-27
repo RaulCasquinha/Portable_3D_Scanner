@@ -42,6 +42,26 @@ docs/report/*.nav
 docs/report/*.snm
 docs/report/*.vrb
 docs/report/_minted*/
+science/*.aux
+science/*.bbl
+science/*.bbl-*
+science/*.bcf
+science/*.blg
+science/*.fdb_latexmk
+science/*.fls
+science/*.glo
+science/*.ist
+science/*.lof
+science/*.log
+science/*.lot
+science/*.out
+science/*.run.xml
+science/*.synctex.gz
+science/*.toc
+science/*.nav
+science/*.snm
+science/*.vrb
+science/_minted*/
 
 # ── DearPyGUI layout ─────────────────────────────────────────────────────────
 # User-specific window positions — each machine will have its own

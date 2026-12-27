@@ -1,0 +1,138 @@
+\chapter{Misalignment Fit: Pinning Down the Rotation}
+\label{chap:misalignment-fit}
+
+\section{Misalignment vs.\ Non-Orthogonality}
+
+It is worth stating the distinction this project settled on explicitly,
+since the two corrections are easy to conflate and the standard reference
+implementation this project drew from (an STM32-based accelerometer
+calibration tool, Section~\ref{sec:standalone-tool}) models both together:
+
+\begin{itemize}
+    \item \textbf{Non-orthogonality} corrects for the sensor's own three
+          sensing axes not being perfectly perpendicular to one another ---
+          a property of the silicon die itself, modelled as a shear
+          (a lower-triangular correction matrix $C$).
+    \item \textbf{Misalignment} corrects for the whole sensor package being
+          mounted at some rotation relative to the enclosure --- a rigid
+          rotation $M$, with no shear component at all.
+\end{itemize}
+
+This project's ellipsoid fit (Chapter~\ref{chap:ellipsoid-fit}) deliberately
+does not model non-orthogonality, on the premise that it is a small,
+second-order effect for this class of MEMS sensor compared to mounting
+misalignment, which can be an arbitrarily large rotation depending entirely
+on how the carrier board happens to be glued into the enclosure. The
+remaining task, addressed in this chapter, is determining that rotation
+$M$.
+
+\section{The First Reference: +Z Up}
+
+The ellipsoid fit recovers bias and scale, but by construction it is blind
+to any overall rotation of the fitted ellipsoid: an ellipsoid looks the same
+regardless of which way it is turned, so no amount of additional stationary
+samples at arbitrary orientations can determine $M$. Determining a rotation
+requires at least one sample taken at a \emph{known} orientation.
+
+The first such reference is captured by holding the device level, with its
+intended ``up'' (body-Z, the gravity-reference axis) pointing straight up.
+Call this raw reading, after bias and scale correction (but before any
+rotation), $v_{\text{level}}$. If the mounting were perfect, $v_{\text{level}}$
+would point exactly along $(0, 0, 1)$; in general it points somewhere close
+to that, and the angular offset reveals two of the three rotation
+parameters:
+
+\[
+    \phi = \operatorname{atan2}\!\left(v_{\text{level}, y},\; v_{\text{level}, z}\right),
+    \qquad
+    \theta = \operatorname{atan2}\!\left(-v_{\text{level}, x},\; \sqrt{v_{\text{level}, y}^2 + v_{\text{level}, z}^2}\right),
+\]
+
+where $\phi$ is rotation about body-X and $\theta$ is rotation about
+body-Y. This is implemented directly in
+\code{Util/AccelCalib/alignment\_fit.c}.
+
+\section{The Undetermined Degree of Freedom}
+
+A single reference pointing along the vertical only ever constrains
+\emph{how far off vertical} the sensor's own axes are --- it says nothing
+about rotation \emph{about} the vertical axis itself. Physically: you can
+spin the device like a top around its vertical axis, and a reading taken
+with ``up'' held fixed looks identical at every spin angle. This remaining
+rotation, $\psi$ (about body-Z), is therefore completely undetermined by a
+$+Z$ reference alone and, if left at an arbitrary default of zero, means
+body-X and body-Y end up pointing in whatever direction the chip's raw axes
+happened to be --- with no guaranteed relationship to anything physically
+meaningful about the enclosure.
+
+This matters concretely for this project because body-X is also the
+rotation axis this project calls ``roll,'' and --- by the convention fixed
+in Chapter~\ref{chap:sensor-frame-alignment} --- the axis
+\code{toWorldPoint()} assumes the LiDAR physically points along. Leaving
+$\psi$ undetermined means there is no guarantee that ``roll'' actually
+corresponds to spinning the device around its real optical axis, which was
+observed directly during testing as roll and yaw appearing swapped or
+inverted relative to physical rotation.
+
+\section{The Second Reference: Aligning the LiDAR Axis}
+
+The fix is a second reference capture, framed specifically around the
+physical quantity that matters: instead of an abstract ``$+X$ up'' pose, the
+operator holds the device with \emph{the LiDAR's beam pointing straight
+up}. Call this reading (again, after bias/scale correction)
+$v_{\text{lidar}}$.
+
+Because $\phi$ and $\theta$ are already fixed from the first reference, the
+second reference only needs to supply the one remaining angle. This is done
+by first undoing the already-known tilt from $v_{\text{lidar}}$,
+
+\[
+    v_1 = R_x(\phi)\, v_{\text{lidar}}, \qquad v_2 = R_y(\theta)\, v_1,
+\]
+
+and then reading off the azimuth of what remains in the horizontal plane:
+
+\[
+    \psi = \operatorname{atan2}\!\left(-v_{2,y},\; v_{2,x}\right).
+\]
+
+Two properties of this formula are worth emphasising, since both were
+explicit design requirements for this project:
+
+\begin{itemize}
+    \item \textbf{It cannot corrupt the first reference.} $\phi$ and
+          $\theta$ are computed once, from $v_{\text{level}}$ only, and
+          simply read (not refit) here. The second capture only ever
+          \emph{consumes} them.
+    \item \textbf{It tolerates an imperfectly vertical second reference.}
+          The formula for $\psi$ never uses $v_{2,z}$ at all --- only the
+          horizontal ($x$, $y$) components of the detilted vector. Any
+          residual tilt error in how precisely the operator held the
+          device ``straight up'' is silently discarded, rather than
+          corrupting the heading estimate. Only a reading so far from
+          vertical that its horizontal projection becomes unreliable (close
+          to pointing sideways) would meaningfully degrade this step.
+\end{itemize}
+
+\section{Composing the Final Correction Matrix}
+
+With all three angles known, the misalignment rotation is composed in the
+standard Z-Y-X (yaw-pitch-roll) order,
+
+\[
+    M = R_z(\psi)\, R_y(\theta)\, R_x(\phi),
+\]
+
+and combined with the diagonal scale matrix $S = \mathrm{diag}(\mathrm{scale})$
+from the ellipsoid fit to produce the final correction matrix used
+throughout the firmware,
+
+\[
+    K = M S, \qquad v_{\text{corrected}} = K \left(v_{\text{raw}} - b\right).
+\]
+
+This is exactly the matrix persisted by \code{AccelCalibStore\_Save()} and
+applied by \code{AccelCalib\_Apply()}/\code{AccelCalib\_ApplyRotation()} ---
+and, because the rotation part of $K$ is now known to coincide with the
+LiDAR's actual pointing direction, it is the matrix the gyroscope shares
+too, as described in Chapter~\ref{chap:sensor-frame-alignment}.

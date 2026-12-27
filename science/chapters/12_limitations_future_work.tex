@@ -1,0 +1,95 @@
+\chapter{Limitations and State of the Art}
+\label{chap:limitations}
+
+\section{What ZUPT Cannot Fix}
+
+Chapter~\ref{chap:position-estimation} established that zero-velocity
+updates bound position error between rest periods but do nothing about
+error accumulated during sustained motion. For a handheld scanner, this is
+not a corner case --- scanning \emph{requires} sustained motion, by
+definition, so the error ZUPT cannot touch is error incurred during
+precisely the activity the device exists to perform. Every technique in
+this report up to this chapter improves the \emph{rate} at which position
+error accumulates during motion (better calibration, better orientation,
+ZUPT resetting the baseline between movements) but none of them changes
+the underlying fact: accelerometer-only dead reckoning has no independent
+source of truth about position, only about orientation (via gravity) and
+about being at rest (via ZUPT). Closing that gap requires a genuinely
+different kind of measurement.
+
+\section{Visual-Inertial Odometry}
+
+The dominant solution in modern consumer and professional devices ---
+smartphone AR frameworks (ARKit, ARCore), mixed-reality headsets, and most
+phone-based 3D scanning applications --- is Visual-Inertial Odometry
+(VIO): fusing a camera's frame-to-frame feature tracking with the same
+kind of IMU this project already has, typically via an Extended Kalman
+Filter (e.g.\ the multi-state constraint Kalman filter family) or a
+factor-graph optimiser (e.g.\ VINS-Mono, ORB-SLAM3, OpenVINS). The camera
+supplies exactly the independent, (comparatively) drift-free position
+reference that pure inertial dead-reckoning lacks: tracked visual features
+at known or triangulated 3D locations constrain position directly, rather
+than through two integrations of noisy acceleration. VIO is attractive
+specifically because it needs no external infrastructure --- a camera and
+an IMU are both small, cheap, self-contained sensors --- which is why it,
+rather than external tracking systems, became the standard for untethered
+consumer AR/VR devices.
+
+\section{LiDAR and Depth-Camera SLAM}
+
+Where a sensor produces dense, per-frame 3D geometry --- a scanning
+multi-beam LiDAR, a structured-light or multi-zone time-of-flight depth
+camera --- an alternative (often complementary) family of techniques
+registers consecutive frames' point clouds directly against each other or
+against an accumulated map, using algorithms such as Iterative Closest
+Point (ICP) or Normal Distributions Transform (NDT), typically still fused
+with an IMU for robustness between frames (as in LIO-SAM, FAST-LIO, or the
+Kinect Fusion approach to real-time volumetric reconstruction). This is the
+approach underlying true "3D scanner" products built around dense depth
+sensors. It is not directly applicable to this project's current hardware:
+a VL53L0X reports one scalar distance along one fixed beam direction per
+reading, not a depth image, so there is no per-frame geometric structure
+available to register against.
+
+\section{External Tracking Infrastructure}
+
+A third family of solutions sidesteps the self-contained-sensor
+constraint entirely, instrumenting the environment instead of the device:
+multi-camera optical motion capture (OptiTrack, Vicon) or
+ultra-wideband (UWB) anchors placed at known, fixed locations, which the
+handheld device triangulates against. These can be extremely accurate, but
+require setting up and calibrating external infrastructure before every
+use, which is a poor fit for a scanner explicitly intended to be portable
+and self-contained.
+
+\section{A Realistic Upgrade Path for This Platform}
+
+Given this project's actual constraints (a single-point ToF sensor, no
+camera, a microcontroller rather than an application processor), two
+upgrade paths are realistic without abandoning the self-contained,
+handheld design goal:
+
+\begin{itemize}
+    \item \textbf{Add a camera and run VIO on the host, not the
+          microcontroller.} Full VIO pipelines are too computationally
+          demanding for the ESP32-S3 to run in real time; the practical
+          architecture would stream camera frames and IMU samples to the
+          host PC over the existing USB link and run an existing VIO
+          library (e.g.\ OpenVINS, or a lighter monocular/stereo
+          alternative) there, treating the ESP32 purely as a synchronised
+          sensor hub rather than attempting on-device SLAM.
+    \item \textbf{Replace the single-point ToF sensor with a multi-zone
+          array} (for example, ST's VL53L5CX, an $8\times8$-zone
+          time-of-flight sensor in the same product family as this
+          project's VL53L0X, and likely a drop-in-compatible upgrade at
+          the I\textsuperscript{2}C/firmware level). This would not by
+          itself provide dense enough geometry for full ICP-based SLAM,
+          but would give enough per-frame structure for coarse frame-to-
+          frame registration, meaningfully reducing reliance on IMU
+          dead-reckoning alone without the added cost and complexity of a
+          camera and a full VIO pipeline.
+\end{itemize}
+
+Either path is a genuine hardware and software project in its own right,
+well beyond the scope of calibrating and fusing the sensors this device
+already has --- which is the deliberate scope of this report.

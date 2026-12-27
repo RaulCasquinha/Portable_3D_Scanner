@@ -1,0 +1,194 @@
+\chapter{Orientation Estimation: The Madgwick Filter}
+\label{chap:orientation-estimation}
+
+\section{Why Not Integrate the Gyroscope Alone}
+
+Given a perfectly calibrated, zero-bias gyroscope, orientation could in
+principle be obtained by simply integrating angular rate over time. In
+practice (Chapter~\ref{chap:gyro-calibration}), the bias is never exactly
+zero, and even a well-calibrated residual bias --- plus ordinary sensor
+noise --- integrates without bound: a constant error of $0.1$\textdegree/s,
+left uncorrected, accumulates to $6$\textdegree{} of orientation error in a
+single minute, growing linearly forever. Gyroscope-only integration has no
+mechanism to correct this drift, because it never consults any other
+source of truth about orientation.
+
+\section{Why Not Euler Angles Alone}
+
+A seemingly natural fix is to also use the accelerometer: at rest, it
+measures gravity, which is a known, fixed direction in the world frame,
+and can be compared against the current orientation estimate to correct
+drift. The most direct way to try this --- maintaining pitch, roll, and yaw
+as three independent numbers and correcting each directly from the
+accelerometer reading --- runs into two separate problems:
+
+\begin{itemize}
+    \item \textbf{Gimbal lock.} When pitch approaches $\pm90$\textdegree,
+          roll and yaw rotate about nearly the same physical axis, and the
+          mapping between the three Euler angles and actual 3D orientation
+          becomes singular --- two of the three angles become
+          interchangeable, and small changes in orientation can require
+          large, discontinuous jumps in the angles that represent it.
+    \item \textbf{No single, principled way to blend two independent
+          estimates.} Simply averaging an accelerometer-derived pitch/roll
+          with a gyro-integrated pitch/roll, angle by angle, ignores the
+          fact that these two angles are coupled (a rotation about one
+          physical axis affects more than one Euler angle in general) and
+          does not account for how trustworthy each source is at a given
+          instant.
+\end{itemize}
+
+\section{Quaternions as the State Representation}
+
+This project's firmware instead represents orientation internally as a
+unit quaternion $q = (q_0, q_1, q_2, q_3)$ (scalar-first convention), and
+only converts to Euler angles or a rotation matrix on demand, for reporting
+or for the position pipeline (Chapter~\ref{chap:position-estimation}).
+Quaternions have no gimbal-lock singularity, compose cleanly under
+multiplication, and --- critically for the fusion approach below --- admit
+a simple, smooth way to nudge an orientation estimate toward a measured
+reference direction via gradient descent.
+
+\section{Gyroscope Propagation}
+
+Given an angular rate vector $\omega = (\omega_x, \omega_y, \omega_z)$ in
+the body frame (already rotated into the shared sensor frame, per
+Chapter~\ref{chap:sensor-frame-alignment}), the quaternion's rate of
+change is
+
+\[
+    \dot q = \tfrac{1}{2}\, q \otimes \begin{bmatrix} 0 \\ \omega_x \\ \omega_y \\ \omega_z \end{bmatrix},
+\]
+
+which expands, component-wise, to the form implemented directly in
+\code{Util/AHRS/madgwick.c}:
+
+\begin{align*}
+    \dot q_0 &= -\tfrac{1}{2}\left(q_1 \omega_x + q_2 \omega_y + q_3 \omega_z\right) \\
+    \dot q_1 &= \;\;\,\tfrac{1}{2}\left(q_0 \omega_x + q_2 \omega_z - q_3 \omega_y\right) \\
+    \dot q_2 &= \;\;\,\tfrac{1}{2}\left(q_0 \omega_y - q_1 \omega_z + q_3 \omega_x\right) \\
+    \dot q_3 &= \;\;\,\tfrac{1}{2}\left(q_0 \omega_z + q_1 \omega_y - q_2 \omega_x\right).
+\end{align*}
+
+Integrated alone (Euler-forward, $q \mathrel{+}= \dot q \, \Delta t$,
+renormalised to unit length after each step), this reproduces exactly the
+unbounded-drift behaviour described above --- it is simply gyroscope
+integration expressed in quaternion form instead of Euler-angle form. The
+Madgwick filter's contribution is the correction term added next.
+
+\section{Accelerometer Correction by Gradient Descent}
+
+At any instant, a candidate orientation $q$ predicts what a normalised,
+gravity-only accelerometer reading \emph{should} look like: rotating the
+reference ``up'' direction $(0, 0, 1)$ by $q$ gives
+
+\[
+    \hat g(q) = \begin{bmatrix}
+        2(q_1 q_3 - q_0 q_2) \\
+        2(q_0 q_1 + q_2 q_3) \\
+        q_0^2 - q_1^2 - q_2^2 + q_3^2
+    \end{bmatrix}.
+\]
+
+The error between this prediction and the actual normalised accelerometer
+reading $a = (a_x, a_y, a_z)$ is captured by an objective function
+$f(q) = \hat g(q) - a$, and the Madgwick filter corrects $q$ by taking a
+step \emph{against} the gradient of $\lVert f(q) \rVert^2$ --- the
+direction that most reduces the disagreement between predicted and
+measured gravity:
+
+\[
+    \nabla f = J_f(q)^{\mathsf T} f(q),
+\]
+
+where $J_f(q)$ is the $3\times4$ Jacobian of $f$ with respect to the
+quaternion components. The correction term is this gradient, normalised to
+unit length and scaled by a single gain parameter $\beta$:
+
+\[
+    \dot q_{\text{correction}} = -\beta \, \frac{\nabla f}{\lVert \nabla f \rVert}.
+\]
+
+\section{The Complete Update Step}
+
+Each sample, the filter combines pure gyroscope propagation with the
+gradient-descent correction,
+
+\[
+    \dot q = \dot q_{\text{gyro}} + \dot q_{\text{correction}},
+    \qquad
+    q \mathrel{+}= \dot q \, \Delta t,
+    \qquad
+    q \mathrel{/}= \lVert q \rVert,
+\]
+
+skipping the correction term entirely whenever the accelerometer reading is
+exactly zero (an edge case that would otherwise divide by zero when
+normalising $a$). This is implemented in \code{Madgwick\_UpdateIMU()}; note
+that it takes \emph{calibrated} gyroscope (converted to radians/second) and
+accelerometer readings --- the output of
+\code{AccelCalib\_ApplyRotation()}/\code{AccelCalib\_Apply()} --- as its
+inputs, which is what makes the single shared mounting-rotation matrix from
+Chapter~\ref{chap:sensor-frame-alignment} a hard prerequisite rather than a
+convenience: if the gyroscope's and accelerometer's ``up'' did not agree,
+this correction term would be constantly fighting the propagation term,
+and the filter would converge, if at all, to a wrong and unstable
+orientation.
+
+The effect over time is a filter that behaves like gyroscope integration on
+short timescales (smooth, high bandwidth, no lag) but like an
+accelerometer-referenced estimate on long timescales (bounded, no drift in
+pitch/roll). Yaw (heading, about the vertical axis) still drifts without
+bound, because gravity carries no information about heading at all --- the
+accelerometer cannot distinguish one compass direction from another, so
+nothing in this filter corrects yaw drift; fixing that would require a
+magnetometer, which this hardware does not have.
+
+\section{Recovering Euler Angles and a Rotation Matrix}
+
+For reporting (the POSE packet, Chapter~\ref{chap:protocol-architecture})
+and for computing the scan direction in \code{toWorldPoint()}, the firmware
+extracts standard Z-Y-X Euler angles from the quaternion:
+
+\begin{align*}
+    \text{roll} &= \operatorname{atan2}\!\big(2(q_0 q_1 + q_2 q_3),\; 1 - 2(q_1^2 + q_2^2)\big) \\
+    \text{pitch} &= -\arcsin\!\big(2(q_0 q_2 - q_3 q_1)\big) \\
+    \text{yaw} &= \operatorname{atan2}\!\big(2(q_0 q_3 + q_1 q_2),\; 1 - 2(q_2^2 + q_3^2)\big).
+\end{align*}
+
+The negated sign on pitch (relative to the textbook Z-Y-X formula) is a
+project-specific convention fix, confirmed by direct physical testing, so
+that tilting the device ``nose up'' reports a positive pitch; it affects
+only this reported value, used for display and for the scan-ray direction,
+and does not touch the quaternion or the rotation matrix below, which are
+derived independently and remain correct regardless of this reporting
+convention.
+
+For the position pipeline, the firmware instead builds the full
+direction-cosine (rotation) matrix directly from the quaternion,
+
+\[
+    R = \begin{bmatrix}
+        1-2(q_2^2+q_3^2) & 2(q_1q_2-q_0q_3) & 2(q_1q_3+q_0q_2) \\
+        2(q_1q_2+q_0q_3) & 1-2(q_1^2+q_3^2) & 2(q_2q_3-q_0q_1) \\
+        2(q_1q_3-q_0q_2) & 2(q_2q_3+q_0q_1) & 1-2(q_1^2+q_2^2)
+    \end{bmatrix},
+\]
+
+rather than re-deriving a rotation matrix from the already-extracted Euler
+angles via repeated trigonometric evaluation --- both are mathematically
+equivalent descriptions of the same rotation, but computing $R$ straight
+from $q$ avoids an unnecessary round trip through inverse trigonometric
+functions and is marginally cheaper per sample.
+
+\section{Tuning the Filter Gain}
+
+The single tunable parameter, $\beta$, controls how aggressively the
+accelerometer correction pulls the estimate toward gravity relative to how
+much the gyroscope's own propagation is trusted. This project uses
+$\beta = 0.1$, a commonly cited default for this filter that balances
+fast correction of initial orientation error against excessive sensitivity
+to the accelerometer's own noise during genuine motion (when the
+accelerometer reading is no longer gravity alone, but gravity plus real
+acceleration, the correction term becomes actively \emph{wrong}, which is
+why $\beta$ is a compromise rather than something to maximise).
